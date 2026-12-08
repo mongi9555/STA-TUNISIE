@@ -342,6 +342,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <span className="bg-amber-500/20 text-amber-600 dark:text-amber-300 text-[10px] px-1.5 py-0.2 rounded border border-amber-500/30 font-mono font-bold">
                       {currentUser.title || 'ADMIN'}
                     </span>
+                  ) : currentUser.role === 'direction_ventes' ? (
+                    <span className="bg-blue-500/20 text-blue-600 dark:text-blue-300 text-[10px] px-1.5 py-0.2 rounded border border-blue-500/40 font-mono font-bold flex items-center gap-1">
+                      📈 {currentUser.title || 'DIRECTION VENTES'}
+                    </span>
                   ) : (
                     <span className="bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 text-[10px] px-1.5 py-0.2 rounded border border-emerald-500/30 font-semibold flex items-center gap-1">
                       COMMERCIAL
@@ -476,52 +480,60 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="relative z-10 flex items-center gap-2">
                 <FileText className="w-4 h-4" />
                 <span>
-                  {currentUser.role === 'admin' || currentUser.role === 'super_admin' ? 'Toutes les Réservations' : 'Mes Réservations Client'}
+                  {currentUser.role === 'admin' || currentUser.role === 'super_admin'
+                    ? 'Toutes les Réservations'
+                    : currentUser.role === 'direction_ventes'
+                    ? 'Bons de Réservation (Direction Ventes)'
+                    : 'Mes Réservations Client'}
                 </span>
               </span>
             </button>
 
-            <button
-              onClick={() => setActiveTab('admin_docs')}
-              className={`relative flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
-                activeTab === 'admin_docs'
-                  ? 'text-white font-bold'
-                  : isLightTheme ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60' : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              {activeTab === 'admin_docs' && (
-                <motion.div
-                  layoutId="activeTabIndicator"
-                  className="absolute inset-0 bg-red-600 rounded-lg shadow-md shadow-red-600/30"
-                  transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                />
-              )}
-              <span className="relative z-10 flex items-center gap-2">
-                <FileCheck className="w-4 h-4" />
-                <span>Documents Administratifs (Check-lists)</span>
-              </span>
-            </button>
+            {currentUser.role !== 'direction_ventes' && (
+              <button
+                onClick={() => setActiveTab('admin_docs')}
+                className={`relative flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'admin_docs'
+                    ? 'text-white font-bold'
+                    : isLightTheme ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60' : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                {activeTab === 'admin_docs' && (
+                  <motion.div
+                    layoutId="activeTabIndicator"
+                    className="absolute inset-0 bg-red-600 rounded-lg shadow-md shadow-red-600/30"
+                    transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-2">
+                  <FileCheck className="w-4 h-4" />
+                  <span>Documents Administratifs (Check-lists)</span>
+                </span>
+              </button>
+            )}
 
-            <button
-              onClick={() => setActiveTab('knowledge_base')}
-              className={`relative flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
-                activeTab === 'knowledge_base'
-                  ? 'text-white font-bold'
-                  : isLightTheme ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60' : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              {activeTab === 'knowledge_base' && (
-                <motion.div
-                  layoutId="activeTabIndicator"
-                  className="absolute inset-0 bg-red-600 rounded-lg shadow-md shadow-red-600/30"
-                  transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                />
-              )}
-              <span className="relative z-10 flex items-center gap-2">
-                <BookOpen className="w-4 h-4" />
-                <span>Base de Connaissances</span>
-              </span>
-            </button>
+            {currentUser.role !== 'direction_ventes' && (
+              <button
+                onClick={() => setActiveTab('knowledge_base')}
+                className={`relative flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'knowledge_base'
+                    ? 'text-white font-bold'
+                    : isLightTheme ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60' : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                {activeTab === 'knowledge_base' && (
+                  <motion.div
+                    layoutId="activeTabIndicator"
+                    className="absolute inset-0 bg-red-600 rounded-lg shadow-md shadow-red-600/30"
+                    transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4" />
+                  <span>Base de Connaissances</span>
+                </span>
+              </button>
+            )}
 
             {(currentUser.role === 'admin' || currentUser.role === 'super_admin') && (
               <button

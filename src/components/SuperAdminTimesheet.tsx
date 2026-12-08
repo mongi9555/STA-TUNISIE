@@ -38,6 +38,7 @@ import {
   INITIAL_TIMESHEET_NOTES,
 } from '../utils/timesheetUtils';
 import { PdfViewer } from './PdfViewer';
+import { ImageViewer } from './ImageViewer';
 
 interface SuperAdminCalendarProps {
   currentUser: CommercialUser;
@@ -1328,19 +1329,15 @@ export const SuperAdminTimesheet: React.FC<SuperAdminCalendarProps> = ({
             </div>
 
             {/* Viewer Body */}
-            <div className="flex-1 overflow-auto bg-slate-950 flex items-center justify-center p-4 min-h-[400px] max-h-[75vh]">
-              {viewerItem.mediaType === 'image' ? (
-                <div className="overflow-auto max-w-full max-h-full flex items-center justify-center">
-                  <img
-                    src={viewerItem.fileUrl}
-                    alt={viewerItem.title}
-                    style={{
-                      transform: `scale(${imageZoom}) rotate(${imageRotation}deg)`,
-                      transition: 'transform 0.15s ease-out',
-                    }}
-                    className="max-h-[68vh] max-w-full object-contain rounded-lg shadow-2xl select-none"
-                  />
-                </div>
+            <div className="flex-1 overflow-hidden min-h-0 bg-slate-950 flex flex-col h-[70vh]">
+              {viewerItem.mediaType === 'image' && viewerItem.fileUrl ? (
+                <ImageViewer
+                  src={viewerItem.fileUrl}
+                  title={viewerItem.title}
+                  downloadFileName={viewerItem.fileName || 'image.jpg'}
+                  isEmbedded={true}
+                  className="w-full h-full flex-1"
+                />
               ) : viewerItem.fileUrl ? (
                 <div className="w-full h-[68vh]">
                   <PdfViewer

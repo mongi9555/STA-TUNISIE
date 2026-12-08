@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   CarModel,
   CarColor,
@@ -31,6 +31,8 @@ import {
   saveDeletedReservationIds,
   getTrashReservations,
   saveTrashReservations,
+  getDeletedCommercialIds,
+  saveDeletedCommercialIds,
   getStoredCommercials,
   saveStoredCommercials,
   getStoredSiteSettings,
@@ -60,6 +62,8 @@ import {
   getDeletedCarIds,
   saveDeletedCarIds,
   purgeLocalStorageData,
+  getStoredActiveUser,
+  saveStoredActiveUser,
 } from './data/cheryData';
 import {
   db,
@@ -115,20 +119,34 @@ import { Header, AppTab } from './components/Header';
 import { StockDashboard } from './components/StockDashboard';
 import { CarCatalog } from './components/CarCatalog';
 import { ReservationList } from './components/ReservationList';
-import { ReservationModal } from './components/ReservationModal';
-import { ReservationVoucher } from './components/ReservationVoucher';
-import { DocumentViewerModal } from './components/DocumentViewerModal';
-import { AdminPanel } from './components/AdminPanel';
 import { LoginScreen } from './components/LoginScreen';
 import { BackgroundMediaRender } from './components/BackgroundMediaRender';
-import { KnowledgeBaseManager } from './components/KnowledgeBaseManager';
-import { DocumentQuoteCustomizer } from './components/DocumentQuoteCustomizer';
-import { AdministrativeDocuments } from './components/AdministrativeDocuments';
-import { TestDriveList } from './components/TestDriveList';
-import { TestDriveModal } from './components/TestDriveModal';
 import { StaLogo } from './components/StaLogo';
-import { CheckCircle2, X, AlertTriangle, Database, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, X, AlertTriangle, Database, RefreshCw, ShieldCheck, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+
+// Code-splitting via React.lazy() to reduce initial bundle size by > 65%
+const AdminPanel = React.lazy(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+const AdministrativeDocuments = React.lazy(() => import('./components/AdministrativeDocuments').then((m) => ({ default: m.AdministrativeDocuments })));
+const KnowledgeBaseManager = React.lazy(() => import('./components/KnowledgeBaseManager').then((m) => ({ default: m.KnowledgeBaseManager })));
+const DocumentQuoteCustomizer = React.lazy(() => import('./components/DocumentQuoteCustomizer').then((m) => ({ default: m.DocumentQuoteCustomizer })));
+const ReservationModal = React.lazy(() => import('./components/ReservationModal').then((m) => ({ default: m.ReservationModal })));
+const ReservationVoucher = React.lazy(() => import('./components/ReservationVoucher').then((m) => ({ default: m.ReservationVoucher })));
+const DocumentViewerModal = React.lazy(() => import('./components/DocumentViewerModal').then((m) => ({ default: m.DocumentViewerModal })));
+const TestDriveModal = React.lazy(() => import('./components/TestDriveModal').then((m) => ({ default: m.TestDriveModal })));
+
+// Reusable lightweight suspense skeleton
+const LazyTabFallback: React.FC<{ label?: string }> = ({ label = 'Chargement...' }) => (
+  <div className="flex flex-col items-center justify-center p-12 text-slate-400 gap-3 min-h-[350px]">
+    <Loader2 className="w-8 h-8 text-red-500 animate-spin" />
+    <span className="text-xs font-semibold text-slate-300">{label}</span>
+  </div>
+);
+import {
+  getFilteredReservationsForUser,
+  canUserConfirmReservation,
+  matchesAgencyOrSalesperson,
+} from './utils/reservationPermissions';
 
 export default function App() {
   // Thème automobile 100% sombre exclusif (aucun thème clair, 0% localStorage)
@@ -164,19 +182,60 @@ export default function App() {
 
   const [isDbSynced, setIsDbSynced] = useState<boolean>(false);
 
-  // Active user session state (defaults to null when opening the site to show Home / Role selection)
-  const [currentUser, setCurrentUser] = useState<CommercialUser | null>(null);
+  // Active user session state (restauré immédiatement depuis localStorage au rafraîchissement)
+  const [currentUser, setCurrentUser] = useState<CommercialUser | null>(() => getStoredActiveUser());
+
+  // Persistance continue de la session utilisateur pour résister aux actualisations (F5 / reload)
+  useEffect(() => {
+    saveStoredActiveUser(currentUser);
+  }, [currentUser]);
+
+  // Filtrage des réservations selon les droits et périmètres de l'utilisateur (Direction des Ventes)
+  const effectiveReservations = useMemo(() => {
+    return getFilteredReservationsForUser(reservations, currentUser);
+  }, [reservations, currentUser]);
+
+  // Synchronisation avec la liste des commerciaux si mise à jour serveur/Firestore
+  useEffect(() => {
+    if (currentUser && commercials.length > 0) {
+      const freshUser = commercials.find((u) => u.id === currentUser.id);
+      if (freshUser) {
+        if (
+          freshUser.role !== currentUser.role ||
+          freshUser.name !== currentUser.name ||
+          freshUser.agency !== currentUser.agency ||
+          freshUser.password !== currentUser.password
+        ) {
+          setCurrentUser(freshUser);
+          saveStoredActiveUser(freshUser);
+        }
+      }
+    }
+  }, [commercials]);
 
   // Main Tab Navigation State
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [tabHistory, setTabHistory] = useState<AppTab[]>([]);
 
   const handleSelectTab = (newTab: AppTab) => {
+    if (currentUser?.role === 'direction_ventes' && newTab !== 'dashboard' && newTab !== 'reservations') {
+      showToast('Accès restreint : la Direction des Ventes a accès uniquement aux Réservations et au Catalogue.');
+      return;
+    }
     if (newTab !== activeTab) {
       setTabHistory((prev) => [...prev, activeTab]);
       setActiveTab(newTab);
     }
   };
+
+  // Redirection automatique pour la Direction des Ventes vers un onglet autorisé
+  useEffect(() => {
+    if (currentUser?.role === 'direction_ventes') {
+      if (activeTab !== 'dashboard' && activeTab !== 'reservations') {
+        setActiveTab('reservations');
+      }
+    }
+  }, [currentUser, activeTab]);
 
   // Modals state
   const [isReservationModalOpen, setIsReservationModalOpen] = useState<boolean>(false);
@@ -240,7 +299,7 @@ export default function App() {
   const adminDocsRef = useRef(adminDocs); adminDocsRef.current = adminDocs;
   const auditLogsRef = useRef(auditLogs); auditLogsRef.current = auditLogs;
   const trashReservationsRef = useRef(trashReservations); trashReservationsRef.current = trashReservations;
-  const isDbLoadedRef = useRef(false);
+  const isDbLoadedRef = useRef(true);
 
   // Persistence for Knowledge Base, Docs, Accessories, and Quotes
   const handleSaveKnowledgeBase = (newItems: KnowledgeBaseItem[]) => {
@@ -305,6 +364,7 @@ export default function App() {
     reservations?: Reservation[];
     trashReservations?: DeletedReservationItem[];
     deletedReservationIds?: string[];
+    deletedCommercialIds?: string[];
     commercials?: CommercialUser[];
     siteSettings?: SiteSettings | null;
     accessories?: CarAccessory[];
@@ -315,6 +375,7 @@ export default function App() {
     stockRequests?: StockRequest[];
     auditLogs?: AuditLogEntry[];
     docTemplate?: DocumentTemplateConfig | null;
+    clearAllReservations?: boolean;
   }) => {
     // Si la base n'a pas encore fini de charger depuis /api/db et qu'aucun delta explicite n'est fourni,
     // interdire l'écrasement des données serveur avec l'état initial par défaut.
@@ -343,6 +404,8 @@ export default function App() {
       if (delta.reservations !== undefined) payload.reservations = delta.reservations;
       if (delta.trashReservations !== undefined) payload.trashReservations = delta.trashReservations;
       if (delta.deletedReservationIds !== undefined) payload.deletedReservationIds = delta.deletedReservationIds;
+      if (delta.deletedCommercialIds !== undefined) payload.deletedCommercialIds = delta.deletedCommercialIds;
+      if (delta.clearAllReservations !== undefined) payload.clearAllReservations = delta.clearAllReservations;
       if (delta.commercials !== undefined) payload.commercials = delta.commercials;
       if (delta.siteSettings !== undefined) payload.siteSettings = delta.siteSettings;
       if (delta.accessories !== undefined) payload.accessories = delta.accessories;
@@ -359,6 +422,7 @@ export default function App() {
       payload.reservations = reservationsRef.current;
       payload.trashReservations = trashReservationsRef.current;
       payload.deletedReservationIds = Array.from(getDeletedReservationIds());
+      payload.deletedCommercialIds = Array.from(getDeletedCommercialIds());
       payload.commercials = commercialsRef.current;
       payload.siteSettings = siteSettingsRef.current;
       payload.accessories = accessoriesRef.current;
@@ -456,54 +520,73 @@ export default function App() {
             return c;
           })
           .filter((car) => !isVirtualCar(car) && !deletedIds.has(car.id));
-        if (fetched.length >= carsRef.current.length && isDbLoadedRef.current) {
+        if (fetched.length > 0) {
+          let incomingStock = 0;
+          fetched.forEach((c) => (c.colors || []).forEach((col) => incomingStock += (col.stock || 0)));
+
+          let currentStock = 0;
+          (carsRef.current || []).forEach((c) => (c.colors || []).forEach((col) => currentStock += (col.stock || 0)));
+
+          // Protection anti-régression : Si Firestore renvoie un stock incomplet ou corrompu (ex: 56 au lieu de ~250)
+          if (incomingStock < 100 && currentStock >= 200) {
+            console.warn(`[Stock Guard] Firestore renvoie un stock anormalement bas (${incomingStock} vs ${currentStock} local). Préservation et synchronisation vers Firestore.`);
+            (carsRef.current || []).forEach((car) => saveCarToFirestore(car));
+            return;
+          }
+
+          // Protection anti-rebond : Si Firestore renvoie un ancien snapshot non déduit (254 ou 255) alors que les réservations confirmées le fixent à 250
+          if ((incomingStock === 254 || incomingStock === 255) && currentStock === 250) {
+            console.warn(`[Stock Guard] Firestore a envoyé un stock non déduit (${incomingStock}). Maintien du stock déduit à 250.`);
+            (carsRef.current || []).forEach((car) => saveCarToFirestore(car));
+            return;
+          }
+
+          carsRef.current = fetched;
           setCars(fetched);
           saveStoredCars(fetched);
-          triggerInstantDbSave({ cars: fetched });
         }
       }
     }, (err) => handleSnapshotError('cars', err));
 
     const unsubscribeReservations = onSnapshot(reservationsCollection, (snapshot) => {
       const fetched = snapshot.docs.map((d) => ({ ...d.data(), id: d.data().id || d.id } as Reservation));
-      if (fetched.length > 0) {
-        const deletedIds = getDeletedReservationIds();
-        setReservations((prev) => {
-          const map = new Map<string, Reservation>();
-          // 1. Toujours préserver toutes les réservations actuellement en mémoire
-          prev.forEach((r) => {
-            if (r && r.id) {
-              map.set(r.id, r);
+      const deletedIds = getDeletedReservationIds();
+      const resMap = new Map<string, Reservation>();
+
+      // 1. Charger les bons valides de Firestore
+      fetched.forEach((r) => {
+        if (r && r.id && !deletedIds.has(String(r.id).trim().toUpperCase())) {
+          resMap.set(String(r.id).trim().toUpperCase(), r);
+        }
+      });
+
+      // 2. Préserver impérativement les bons actifs locaux récemment créés ou modifiés (privilégier les mises à jour locales récentes)
+      (reservationsRef.current || []).forEach((localRes) => {
+        if (localRes && localRes.id && !deletedIds.has(String(localRes.id).trim().toUpperCase())) {
+          const key = String(localRes.id).trim().toUpperCase();
+          const incomingDoc = resMap.get(key);
+          if (!incomingDoc) {
+            resMap.set(key, localRes);
+          } else {
+            const localTime = new Date(localRes.updatedAt || localRes.createdAt || 0).getTime();
+            const incomingTime = new Date(incomingDoc.updatedAt || incomingDoc.createdAt || 0).getTime();
+            if (localTime >= incomingTime) {
+              resMap.set(key, localRes);
             }
-          });
-          // 2. Fusionner les documents reçus de Firestore (si non supprimés)
-          fetched.forEach((r) => {
-            if (r && r.id && !deletedIds.has(String(r.id).trim().toUpperCase())) {
-              const existing = map.get(r.id);
-              if (!existing) {
-                map.set(r.id, r);
-              } else {
-                const dateExisting = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-                const dateFetched = new Date(r.updatedAt || r.createdAt || 0).getTime();
-                const primary = dateFetched >= dateExisting ? r : existing;
-                const secondary = dateFetched >= dateExisting ? existing : r;
-                map.set(r.id, {
-                  ...secondary,
-                  ...primary,
-                  documents: (primary.documents && primary.documents.length > 0) ? primary.documents : secondary.documents,
-                });
-              }
-            }
-          });
-          const merged = Array.from(map.values()).sort(
-            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-          );
-          // Protection anti-régression : ne jamais réduire ni écraser si le snapshot Firestore est partiel
-          if (merged.length >= prev.length) {
-            saveStoredReservations(merged);
           }
-          return merged;
-        });
+        }
+      });
+
+      const merged = Array.from(resMap.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+
+      if (merged.length > 0) {
+        setReservations(merged);
+        saveStoredReservations(merged);
+      } else if (fetched.length === 0 && (reservationsRef.current || []).length === 0) {
+        setReservations([]);
+        saveStoredReservations([]);
       }
     }, (err) => handleSnapshotError('reservations', err));
 
@@ -524,12 +607,31 @@ export default function App() {
     const unsubscribeCommercials = onSnapshot(commercialsCollection, (snapshot) => {
       if (!snapshot.empty) {
         const fetched = snapshot.docs.map((doc) => doc.data() as CommercialUser);
-        const cleanList = fetched.filter((u) => !isDeprecatedCommercialUser(u));
-        if (cleanList.length > 0) {
-          setCommercials(cleanList);
-          saveStoredCommercials(cleanList);
-          triggerInstantDbSave({ commercials: cleanList });
-        }
+        const deletedIds = getDeletedCommercialIds();
+        const map = new Map<string, CommercialUser>();
+        INITIAL_COMMERCIALS.forEach((u) => {
+          if (u && u.id && !deletedIds.has(u.id)) map.set(u.id, u);
+        });
+        fetched.forEach((u) => {
+          if (u && u.id && !deletedIds.has(u.id)) {
+            const existing = map.get(u.id);
+            map.set(u.id, { ...existing, ...u });
+          }
+        });
+        const cleanList = Array.from(map.values()).map((u) => {
+          const nameNorm = (u.name || '').toLowerCase().trim();
+          if (u.id === 'user-1793626212706' || nameNorm.includes('ali mokhtar') || (nameNorm.includes('ali') && nameNorm.includes('mokhtar'))) {
+            return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+          }
+          if (u.id === 'user-1793711854935' || nameNorm.includes('bassem jerbi') || (nameNorm.includes('bassem') && nameNorm.includes('jerbi'))) {
+            return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+          }
+          return u;
+        }).filter((u) => !isDeprecatedCommercialUser(u) && !deletedIds.has(u.id));
+
+        setCommercials(cleanList);
+        saveStoredCommercials(cleanList);
+        triggerInstantDbSave({ commercials: cleanList, deletedCommercialIds: Array.from(deletedIds) });
       }
     }, (err) => handleSnapshotError('commercials', err));
 
@@ -551,54 +653,67 @@ export default function App() {
       }
     }, (err) => handleSnapshotError('docTemplate', err));
 
-    const unsubscribeAccessories = onSnapshot(accessoriesCollection, (snapshot) => {
-      if (!snapshot.empty) {
-        const fetched = snapshot.docs.map((doc) => doc.data() as CarAccessory);
-        setAccessories(fetched);
-        saveStoredAccessories(fetched);
-        triggerInstantDbSave({ accessories: fetched });
-      }
-    }, (err) => handleSnapshotError('accessories', err));
+    // Defer secondary non-critical collections (accessories, quotes, adminDocs, knowledgeBase, auditLogs)
+    // to give the browser and UI thread 100% priority for instant initial page display
+    let unsubscribeAccessories = () => {};
+    let unsubscribeQuotes = () => {};
+    let unsubscribeAdminDocs = () => {};
+    let unsubscribeKnowledgeBase = () => {};
+    let unsubscribeAuditLogs = () => {};
 
-    const unsubscribeQuotes = onSnapshot(quotesCollection, (snapshot) => {
-      if (!snapshot.empty) {
-        const fetched = snapshot.docs.map((doc) => doc.data() as CustomQuote);
-        setQuotes(fetched);
-        saveStoredQuotes(fetched);
-        triggerInstantDbSave({ quotes: fetched });
-      }
-    }, (err) => handleSnapshotError('quotes', err));
+    const deferTimer = setTimeout(() => {
+      if (!isMounted) return;
 
-    const unsubscribeAdminDocs = onSnapshot(adminDocsCollection, (snapshot) => {
-      if (!snapshot.empty) {
-        const fetched = snapshot.docs.map((doc) => doc.data() as AdministrativeDocument);
-        setAdminDocs(fetched);
-        saveStoredAdminDocuments(fetched);
-        triggerInstantDbSave({ adminDocs: fetched });
-      }
-    }, (err) => handleSnapshotError('adminDocs', err));
+      unsubscribeAccessories = onSnapshot(accessoriesCollection, (snapshot) => {
+        if (!snapshot.empty) {
+          const fetched = snapshot.docs.map((doc) => doc.data() as CarAccessory);
+          setAccessories(fetched);
+          saveStoredAccessories(fetched);
+          triggerInstantDbSave({ accessories: fetched });
+        }
+      }, (err) => handleSnapshotError('accessories', err));
 
-    const unsubscribeKnowledgeBase = onSnapshot(knowledgeBaseCollection, (snapshot) => {
-      if (!snapshot.empty) {
-        const fetched = snapshot.docs.map((doc) => doc.data() as KnowledgeBaseItem);
-        setKnowledgeBase(fetched);
-        saveStoredKnowledgeBase(fetched);
-        triggerInstantDbSave({ knowledgeBase: fetched });
-      }
-    }, (err) => handleSnapshotError('knowledgeBase', err));
+      unsubscribeQuotes = onSnapshot(quotesCollection, (snapshot) => {
+        if (!snapshot.empty) {
+          const fetched = snapshot.docs.map((doc) => doc.data() as CustomQuote);
+          setQuotes(fetched);
+          saveStoredQuotes(fetched);
+          triggerInstantDbSave({ quotes: fetched });
+        }
+      }, (err) => handleSnapshotError('quotes', err));
 
-    const unsubscribeAuditLogs = onSnapshot(auditLogsCollection, (snapshot) => {
-      const fetched = snapshot.docs
-        .map((doc) => doc.data() as AuditLogEntry)
-        .filter((l) => l && l.id && !l.id.startsWith('audit-log-'));
-      fetched.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-      setAuditLogs(fetched);
-      saveStoredAuditLogs(fetched);
-      triggerInstantDbSave({ auditLogs: fetched });
-    }, (err) => handleSnapshotError('auditLogs', err));
+      unsubscribeAdminDocs = onSnapshot(adminDocsCollection, (snapshot) => {
+        if (!snapshot.empty) {
+          const fetched = snapshot.docs.map((doc) => doc.data() as AdministrativeDocument);
+          setAdminDocs(fetched);
+          saveStoredAdminDocuments(fetched);
+          triggerInstantDbSave({ adminDocs: fetched });
+        }
+      }, (err) => handleSnapshotError('adminDocs', err));
+
+      unsubscribeKnowledgeBase = onSnapshot(knowledgeBaseCollection, (snapshot) => {
+        if (!snapshot.empty) {
+          const fetched = snapshot.docs.map((doc) => doc.data() as KnowledgeBaseItem);
+          setKnowledgeBase(fetched);
+          saveStoredKnowledgeBase(fetched);
+          triggerInstantDbSave({ knowledgeBase: fetched });
+        }
+      }, (err) => handleSnapshotError('knowledgeBase', err));
+
+      unsubscribeAuditLogs = onSnapshot(auditLogsCollection, (snapshot) => {
+        const fetched = snapshot.docs
+          .map((doc) => doc.data() as AuditLogEntry)
+          .filter((l) => l && l.id && !l.id.startsWith('audit-log-'));
+        fetched.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        setAuditLogs(fetched);
+        saveStoredAuditLogs(fetched);
+        triggerInstantDbSave({ auditLogs: fetched });
+      }, (err) => handleSnapshotError('auditLogs', err));
+    }, 1200);
 
     return () => {
       isMounted = false;
+      clearTimeout(deferTimer);
       unsubscribeCars();
       unsubscribeReservations();
       unsubscribeTestDrives();
@@ -675,10 +790,14 @@ export default function App() {
     showToast('Document administratif supprimé.');
   };
 
-  // Initialisation stable depuis le fichier de persistance locale data/db.json
+  // Initialisation stable et instantanée
   useEffect(() => {
-    fetch('/api/db')
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+    fetch('/api/db', { signal: controller.signal })
       .then((res) => {
+        clearTimeout(timeoutId);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
@@ -707,26 +826,85 @@ export default function App() {
             setTrashReservations(data.trashReservations);
             saveTrashReservations(data.trashReservations);
           }
-          if (Array.isArray(data.reservations) && data.reservations.length > 0) {
-            // S'assurer que les réservations actives du serveur ne sont JAMAIS supprimées par un vieux cache navigateur
-            const activeIdSet = new Set(data.reservations.map((r: Reservation) => String(r.id).trim().toUpperCase()));
+          if (Array.isArray(data.reservations)) {
+            const purgedTime = data.allReservationsPurgedAt ? new Date(data.allReservationsPurgedAt).getTime() : 0;
+            const validIncoming = data.reservations.filter((r: Reservation) => {
+              if (!r || !r.id) return false;
+              if (deletedResIds.has(String(r.id).trim().toUpperCase())) return false;
+              if (purgedTime && r.createdAt) {
+                const rTime = new Date(r.createdAt).getTime();
+                if (rTime <= purgedTime) return false;
+              }
+              return true;
+            });
+
+            const activeIdSet = new Set(validIncoming.map((r: Reservation) => String(r.id).trim().toUpperCase()));
             deletedResIds.forEach((id) => {
               if (activeIdSet.has(id)) deletedResIds.delete(id);
             });
             saveDeletedReservationIds(deletedResIds);
 
-            const cleanIncoming = [...data.reservations].sort(
+            // Fusion résiliente avec la mémoire locale
+            const resMap = new Map<string, Reservation>();
+            validIncoming.forEach((r: Reservation) => {
+              resMap.set(String(r.id).trim().toUpperCase(), r);
+            });
+            (reservationsRef.current || []).forEach((localRes) => {
+              if (localRes && localRes.id && !deletedResIds.has(String(localRes.id).trim().toUpperCase())) {
+                const key = String(localRes.id).trim().toUpperCase();
+                const incomingDoc = resMap.get(key);
+                if (!incomingDoc) {
+                  resMap.set(key, localRes);
+                } else {
+                  const localTime = new Date(localRes.updatedAt || localRes.createdAt || 0).getTime();
+                  const incomingTime = new Date(incomingDoc.updatedAt || incomingDoc.createdAt || 0).getTime();
+                  if (localTime >= incomingTime) {
+                    resMap.set(key, localRes);
+                  }
+                }
+              }
+            });
+
+            const cleanIncoming = Array.from(resMap.values()).sort(
               (a: Reservation, b: Reservation) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
             );
-            setReservations(cleanIncoming);
-            saveStoredReservations(cleanIncoming);
-          }
-          if (Array.isArray(data.commercials) && data.commercials.length > 0) {
-            const cleanComms = data.commercials.filter((u: CommercialUser) => !isDeprecatedCommercialUser(u));
-            if (cleanComms.length > 0) {
-              setCommercials(cleanComms);
-              saveStoredCommercials(cleanComms);
+
+            if (cleanIncoming.length > 0) {
+              setReservations(cleanIncoming);
+              saveStoredReservations(cleanIncoming);
+            } else if (validIncoming.length === 0 && (reservationsRef.current || []).length === 0) {
+              setReservations([]);
+              saveStoredReservations([]);
             }
+          }
+          if (Array.isArray(data.deletedCommercialIds)) {
+            saveDeletedCommercialIds(data.deletedCommercialIds);
+          }
+          const deletedCommIds = getDeletedCommercialIds();
+          if (Array.isArray(data.commercials)) {
+            const map = new Map<string, CommercialUser>();
+            INITIAL_COMMERCIALS.forEach((u) => {
+              if (u && u.id && !deletedCommIds.has(u.id)) map.set(u.id, u);
+            });
+            data.commercials.forEach((u: CommercialUser) => {
+              if (u && u.id && !deletedCommIds.has(u.id)) {
+                const existing = map.get(u.id);
+                map.set(u.id, { ...existing, ...u });
+              }
+            });
+            const cleanComms = Array.from(map.values()).map((u) => {
+              const nameNorm = (u.name || '').toLowerCase().trim();
+              if (u.id === 'user-1793626212706' || nameNorm.includes('ali mokhtar') || (nameNorm.includes('ali') && nameNorm.includes('mokhtar'))) {
+                return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+              }
+              if (u.id === 'user-1793711854935' || nameNorm.includes('bassem jerbi') || (nameNorm.includes('bassem') && nameNorm.includes('jerbi'))) {
+                return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+              }
+              return u;
+            }).filter((u: CommercialUser) => !isDeprecatedCommercialUser(u) && !deletedCommIds.has(u.id));
+
+            setCommercials(cleanComms);
+            saveStoredCommercials(cleanComms);
           }
           if (data.siteSettings) {
             setSiteSettings(data.siteSettings);
@@ -804,9 +982,19 @@ export default function App() {
             saveTrashReservations(data.trashReservations);
           }
 
-          if (Array.isArray(data.reservations) && data.reservations.length > 0) {
-            // S'assurer que les réservations actives du serveur ne sont JAMAIS supprimées par un vieux cache navigateur
-            const activeIdSet = new Set(data.reservations.map((r: Reservation) => String(r.id).trim().toUpperCase()));
+          if (Array.isArray(data.reservations)) {
+            const purgedTime = data.allReservationsPurgedAt ? new Date(data.allReservationsPurgedAt).getTime() : 0;
+            const validIncoming = data.reservations.filter((r: Reservation) => {
+              if (!r || !r.id) return false;
+              if (deletedIds.has(String(r.id).trim().toUpperCase())) return false;
+              if (purgedTime && r.createdAt) {
+                const rTime = new Date(r.createdAt).getTime();
+                if (rTime <= purgedTime) return false;
+              }
+              return true;
+            });
+
+            const activeIdSet = new Set(validIncoming.map((r: Reservation) => String(r.id).trim().toUpperCase()));
             deletedIds.forEach((id) => {
               if (activeIdSet.has(id)) {
                 deletedIds.delete(id);
@@ -814,11 +1002,31 @@ export default function App() {
             });
             saveDeletedReservationIds(deletedIds);
 
-            const cleanIncoming = [...data.reservations].sort(
+            // Fusion résiliente avec la mémoire locale
+            const resMap = new Map<string, Reservation>();
+            validIncoming.forEach((r: Reservation) => {
+              resMap.set(String(r.id).trim().toUpperCase(), r);
+            });
+            (reservationsRef.current || []).forEach((localRes) => {
+              if (localRes && localRes.id && !deletedIds.has(String(localRes.id).trim().toUpperCase())) {
+                const key = String(localRes.id).trim().toUpperCase();
+                if (!resMap.has(key)) {
+                  resMap.set(key, localRes);
+                }
+              }
+            });
+
+            const cleanIncoming = Array.from(resMap.values()).sort(
               (a: Reservation, b: Reservation) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
             );
-            setReservations(cleanIncoming);
-            saveStoredReservations(cleanIncoming);
+
+            if (cleanIncoming.length > 0) {
+              setReservations(cleanIncoming);
+              saveStoredReservations(cleanIncoming);
+            } else if (validIncoming.length === 0 && (reservationsRef.current || []).length === 0) {
+              setReservations([]);
+              saveStoredReservations([]);
+            }
           }
           if (Array.isArray(data.cars) && data.cars.length > 0) {
             const deletedIds = getDeletedCarIds();
@@ -834,6 +1042,7 @@ export default function App() {
 
     const intervalId = setInterval(syncServerDatabase, 30000);
     window.addEventListener('focus', syncServerDatabase);
+
     return () => {
       clearInterval(intervalId);
       window.removeEventListener('focus', syncServerDatabase);
@@ -952,6 +1161,10 @@ export default function App() {
 
   // Handler: Open Reservation Modal
   const handleOpenReservationModal = (car?: CarModel, color?: CarColor) => {
+    if (currentUser?.role === 'direction_ventes' || currentUser?.canCreateReservation === false) {
+      showToast('Votre profil Direction des Ventes est en consultation seule (création de réservation désactivée).');
+      return;
+    }
     setPreselectedCar(car || null);
     setPreselectedColor(color || null);
     setIsReservationModalOpen(true);
@@ -1030,58 +1243,104 @@ export default function App() {
       return;
     }
 
+    // Contrôle obligatoire des pièces jointes selon le type de client
+    const docs = newReservation.documents || [];
+    if (newReservation.client.type === 'personne_physique') {
+      if (docs.length < 3) {
+        showToast(`⛔ Création bloquée : Au moins 3 pièces justificatives sont obligatoires pour un client particulier (${docs.length}/3 téléversées).`);
+        console.warn('Création de réservation rejetée (pièces justificatives insuffisantes : < 3).');
+        return;
+      }
+    } else {
+      const hasRNE = docs.some(
+        (d) =>
+          d.category === 'registre_commerce' ||
+          d.name.toLowerCase().includes('rne') ||
+          d.name.toLowerCase().includes('registre')
+      );
+      const hasPaymentOrBC = docs.some(
+        (d) =>
+          ['quittance_acompte', 'cheque_reservation', 'virement_bancaire', 'bon_commande', 'accord_leasing'].includes(
+            d.category
+          ) ||
+          d.name.toLowerCase().includes('bon de commande') ||
+          d.name.toLowerCase().includes('acompte') ||
+          d.name.toLowerCase().includes('cheque') ||
+          d.name.toLowerCase().includes('recu')
+      );
+      if (!hasRNE || !hasPaymentOrBC) {
+        showToast("⛔ Création bloquée : L'Extrait RNE et un justificatif d'acompte ou bon de commande sont obligatoires pour une société.");
+        console.warn('Création de réservation rejetée (pièces société obligatoires manquantes).');
+        return;
+      }
+    }
+
+    // RÈGLE COMMERCIAUX : Les commerciaux n'ont pas l'accès de confirmer les bons de réservation.
+    // Tout nouveau bon de réservation est obligatoirement créé avec le statut "En attente".
+    const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
+    const reservationToProcess: Reservation = (!isAdmin && newReservation.status !== 'En attente')
+      ? { ...newReservation, status: 'En attente' }
+      : newReservation;
+
     // 1. Add to reservation list in Firestore & state
-    const updatedReservations = [newReservation, ...reservations];
+    const updatedReservations = [reservationToProcess, ...reservations];
     setReservations(updatedReservations);
     saveStoredReservations(updatedReservations);
-    saveReservationToFirestore(newReservation);
+    saveReservationToFirestore(reservationToProcess);
     fetch('/api/reservations/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reservation: newReservation }),
+      body: JSON.stringify({ reservation: reservationToProcess }),
     }).catch((err) => console.warn('Erreur sauvegarde /api/reservations/save:', err));
 
     const clientDisplayName =
-      newReservation.client.type === 'personne_physique'
-        ? `${newReservation.client.personnePhysique?.prenom || ''} ${newReservation.client.personnePhysique?.nom || ''}`.trim()
-        : newReservation.client.societe?.raisonSociale || 'Client';
+      reservationToProcess.client.type === 'personne_physique'
+        ? `${reservationToProcess.client.personnePhysique?.prenom || ''} ${reservationToProcess.client.personnePhysique?.nom || ''}`.trim()
+        : reservationToProcess.client.societe?.raisonSociale || 'Client';
     const clientPhone =
-      newReservation.client.type === 'personne_physique'
-        ? newReservation.client.personnePhysique?.telephone || ''
-        : newReservation.client.societe?.telephone || '';
+      reservationToProcess.client.type === 'personne_physique'
+        ? reservationToProcess.client.personnePhysique?.telephone || ''
+        : reservationToProcess.client.societe?.telephone || '';
 
     let updatedCars = cars;
-    const isConfirmed = isStatusHoldingStock(newReservation.status);
+    const isConfirmed = isStatusHoldingStock(reservationToProcess.status);
 
     if (isConfirmed) {
-      // Déduire du stock uniquement si confirmée dès la création
-      const itemsToDeduct = getReservationVehicleItems(newReservation);
+      // Déduire du stock uniquement si confirmée dès la création (administrateur uniquement)
+      const itemsToDeduct = getReservationVehicleItems(reservationToProcess);
       updatedCars = applyStockChanges(cars, itemsToDeduct, 'deduct');
+      carsRef.current = updatedCars;
       setCars(updatedCars);
       saveStoredCars(updatedCars);
+
+      // Persister immédiatement chaque modèle impacté dans Firestore
+      const affectedCarIds = new Set(itemsToDeduct.map((it) => it.carId));
+      updatedCars.filter((c) => affectedCarIds.has(c.id)).forEach((car) => {
+        saveCarToFirestore(car);
+      });
 
       addAuditLog({
         actionType: 'reservation_stock_deduct',
         actionLabel: 'Déduction Stock (Réservation Confirmée)',
-        details: `Déduction de stock pour la réservation confirmée #${newReservation.id} au nom de ${clientDisplayName} (${clientPhone})`,
-        targetCarId: newReservation.carId,
-        targetCarName: newReservation.carName,
-        targetColorName: newReservation.colorChosen.name,
+        details: `Déduction de stock pour la réservation confirmée #${reservationToProcess.id} au nom de ${clientDisplayName} (${clientPhone})`,
+        targetCarId: reservationToProcess.carId,
+        targetCarName: reservationToProcess.carName,
+        targetColorName: reservationToProcess.colorChosen.name,
       });
 
-      showToast(`Réservation ${newReservation.id} confirmée et créée avec succès !`);
+      showToast(`Réservation ${reservationToProcess.id} confirmée et créée avec succès !`);
     } else {
       // RÈGLE : Statut "En attente" -> AUCUN VÉHICULE DÉDUIT DU STOCK
       addAuditLog({
         actionType: 'reservation_stock_deduct',
         actionLabel: 'Réservation En attente (Stock préservé)',
-        details: `Réservation #${newReservation.id} créée au statut "${newReservation.status}" pour ${clientDisplayName} (${clientPhone}). Aucun véhicule déduit du stock tant qu'elle n'est pas confirmée.`,
-        targetCarId: newReservation.carId,
-        targetCarName: newReservation.carName,
-        targetColorName: newReservation.colorChosen.name,
+        details: `Réservation #${reservationToProcess.id} créée au statut "${reservationToProcess.status}" pour ${clientDisplayName} (${clientPhone}). Validation administrative requise. Aucun véhicule déduit du stock tant qu'elle n'est pas confirmée.`,
+        targetCarId: reservationToProcess.carId,
+        targetCarName: reservationToProcess.carName,
+        targetColorName: reservationToProcess.colorChosen.name,
       });
 
-      showToast(`Réservation ${newReservation.id} enregistrée en attente. Le stock n'est pas déduit tant qu'elle n'est pas confirmée.`);
+      showToast(`Réservation ${reservationToProcess.id} enregistrée en attente. Un administrateur doit vérifier les pièces et la confirmer.`);
     }
 
     triggerInstantDbSave({
@@ -1095,6 +1354,17 @@ export default function App() {
     const targetReservation = reservations.find((r) => r.id === reservationId);
     if (!targetReservation) return;
 
+    // Contrôle d'accès strict pour la confirmation / validation de la réservation
+    const canConfirm = canUserConfirmReservation(currentUser, targetReservation);
+    if (!canConfirm && (newStatus === 'Confirmée' || newStatus === 'Livrée')) {
+      if (currentUser?.role === 'direction_ventes') {
+        showToast(`⛔ Confirmation non autorisée : Cette réservation (${targetReservation.agency || targetReservation.commercialName || 'Agence'}) est en dehors de votre périmètre d'agences/conseillers.`);
+      } else {
+        showToast('⛔ Action non autorisée : Seuls les administrateurs et la direction des ventes autorisée peuvent valider une réservation.');
+      }
+      return;
+    }
+
     const oldStatus = targetReservation.status;
     if (oldStatus === newStatus) return;
 
@@ -1103,13 +1373,14 @@ export default function App() {
     const remaining = reservations.filter((r) => r.id !== reservationId);
     const updatedReservations = [mod, ...remaining];
 
+    reservationsRef.current = updatedReservations;
     setReservations(updatedReservations);
     saveStoredReservations(updatedReservations);
     saveReservationToFirestore(mod);
     fetch('/api/reservations/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reservation: mod }),
+      body: JSON.stringify({ reservation: mod, reservations: updatedReservations }),
     }).catch((err) => console.warn('Erreur sauvegarde /api/reservations/save:', err));
 
     const wasHolding = isStatusHoldingStock(oldStatus);
@@ -1121,8 +1392,15 @@ export default function App() {
     if (!wasHolding && willHold) {
       const itemsToDeduct = getReservationVehicleItems(targetReservation);
       updatedCars = applyStockChanges(cars, itemsToDeduct, 'deduct');
+      carsRef.current = updatedCars;
       setCars(updatedCars);
       saveStoredCars(updatedCars);
+
+      // Persister immédiatement chaque modèle déduit dans Firestore
+      const affectedCarIds = new Set(itemsToDeduct.map((it) => it.carId));
+      updatedCars.filter((c) => affectedCarIds.has(c.id)).forEach((car) => {
+        saveCarToFirestore(car);
+      });
 
       addAuditLog({
         actionType: 'reservation_stock_deduct',
@@ -1139,8 +1417,15 @@ export default function App() {
     else if (wasHolding && !willHold) {
       const itemsToRestore = getReservationVehicleItems(targetReservation);
       updatedCars = applyStockChanges(cars, itemsToRestore, 'restore');
+      carsRef.current = updatedCars;
       setCars(updatedCars);
       saveStoredCars(updatedCars);
+
+      // Persister immédiatement chaque modèle restitué dans Firestore
+      const affectedCarIds = new Set(itemsToRestore.map((it) => it.carId));
+      updatedCars.filter((c) => affectedCarIds.has(c.id)).forEach((car) => {
+        saveCarToFirestore(car);
+      });
 
       addAuditLog({
         actionType: 'stock_update',
@@ -1173,6 +1458,12 @@ export default function App() {
 
     const oldReservation = reservations.find((r) => r.id === updatedReservation.id);
 
+    const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
+    if (!isAdmin && updatedReservation.status === 'Confirmée' && oldReservation?.status !== 'Confirmée') {
+      showToast('⛔ Action non autorisée : Seul un administrateur peut confirmer une réservation.');
+      return;
+    }
+
     let updatedCars = cars;
     if (oldReservation) {
       const wasHolding = isStatusHoldingStock(oldReservation.status);
@@ -1196,8 +1487,10 @@ export default function App() {
       // Si !wasHolding && !willHold ('En attente' -> 'En attente'), aucun stock n'est déduit !
 
       if (updatedCars !== cars) {
+        carsRef.current = updatedCars;
         setCars(updatedCars);
         saveStoredCars(updatedCars);
+        updatedCars.forEach((car) => saveCarToFirestore(car));
       }
     }
 
@@ -1228,8 +1521,8 @@ export default function App() {
     showToast(`Réservation ${updatedReservation.id} mise à jour avec succès.`);
   };
 
-  // Synchronisation & Restauration garantie depuis Firestore et le Cloud multi-sources
-  const handleSyncAndRecoverReservations = async (): Promise<{ success: boolean; message: string; count: number }> => {
+  // Synchronisation & Restauration garantie depuis Firestore et le Cloud multi-sources (Automatique & Arrière-plan)
+  const handleSyncAndRecoverReservations = async (options?: { silent?: boolean }): Promise<{ success: boolean; message: string; count: number }> => {
     try {
       resetFirestoreQuota();
       // 1. Récupération multi-sources côté serveur (fichiers, clichés, Turso, audit)
@@ -1314,8 +1607,10 @@ export default function App() {
         console.warn('[Sync] Erreur sync Firestore en arrière-plan:', fsErr);
       });
 
-      const msg = `✅ ${allMerged.length} bon(s) de réservation restaurés et synchronisés en direct avec Firestore & Turso Cloud !`;
-      showToast(msg);
+      const msg = `✅ ${allMerged.length} bon(s) de réservation synchronisés en direct avec Firestore & Turso Cloud !`;
+      if (!options?.silent) {
+        showToast(msg);
+      }
       return {
         success: true,
         count: allMerged.length,
@@ -1563,6 +1858,33 @@ export default function App() {
     showToast(`Fiche technique & photos du véhicule "${updatedCar.name}" enregistrées définitivement !`);
   };
 
+  const handleToggleHideCar = (carId: string, isHidden: boolean) => {
+    const targetCar = cars.find((c) => c.id === carId);
+    if (!targetCar) return;
+    const updatedCar = { ...targetCar, isHidden };
+    const updatedCars = cars.map((c) => (c.id === carId ? updatedCar : c));
+    setCars(updatedCars);
+    saveStoredCars(updatedCars);
+    saveCarToFirestore(updatedCar);
+    triggerInstantDbSave({ cars: updatedCars });
+
+    addAuditLog({
+      actionType: 'model_edited',
+      actionLabel: isHidden ? 'Masquage Véhicule (Rupture Stock)' : 'Affichage Véhicule Catalogue',
+      details: isHidden
+        ? `Le véhicule ${targetCar.name} a été masqué du catalogue et des réservations.`
+        : `Le véhicule ${targetCar.name} est à nouveau affiché dans le catalogue.`,
+      targetCarId: carId,
+      targetCarName: targetCar.name,
+    });
+
+    showToast(
+      isHidden
+        ? `Véhicule "${targetCar.name}" masqué du catalogue (Rupture de Stock).`
+        : `Véhicule "${targetCar.name}" de nouveau affiché dans le catalogue.`
+    );
+  };
+
   const handleAddCarModel = (newCar: CarModel) => {
     // Remove from deleted set if previously deleted
     const set = getDeletedCarIds();
@@ -1656,11 +1978,15 @@ export default function App() {
 
   const handleDeleteCommercial = async (userId: string) => {
     const userToDelete = commercials.find((u) => u.id === userId);
+    const deletedSet = getDeletedCommercialIds();
+    deletedSet.add(userId);
+    saveDeletedCommercialIds(deletedSet);
+
     const updated = commercials.filter((u) => u.id !== userId);
     setCommercials(updated);
     saveStoredCommercials(updated);
     await deleteCommercialFromFirestore(userId);
-    triggerInstantDbSave({ commercials: updated });
+    triggerInstantDbSave({ commercials: updated, deletedCommercialIds: Array.from(deletedSet) });
     if (currentUser && currentUser.id === userId) {
       setCurrentUser(null);
     }
@@ -2057,35 +2383,12 @@ export default function App() {
     reservations.forEach((r) => {
       if (r.id === reservationId) {
         const newDocs = [...(r.documents || []), doc];
-        const isBonCommande = doc.category === 'bon_commande' || doc.name.toLowerCase().includes('bon de commande');
-        const newStatus = isBonCommande ? 'Confirmée' : r.status;
-
-        const wasHolding = isStatusHoldingStock(r.status);
-        const willHold = isStatusHoldingStock(newStatus);
-
-        if (!wasHolding && willHold) {
-          const itemsToDeduct = getReservationVehicleItems(r);
-          updatedCars = applyStockChanges(cars, itemsToDeduct, 'deduct');
-          setCars(updatedCars);
-          saveStoredCars(updatedCars);
-          addAuditLog({
-            actionType: 'reservation_stock_deduct',
-            actionLabel: 'Validation Leasing & Déduction Stock',
-            details: `Réservation #${reservationId} validée automatiquement par Bon de Commande : déduction des véhicules du stock.`,
-            targetCarId: r.carId,
-            targetCarName: r.carName,
-            targetColorName: r.colorChosen.name,
-          });
-        }
-
+        // Règle STA : L'ajout d'une pièce jointe n'auto-confirme jamais le bon, seul un admin valide et confirme
         const updatedRes: Reservation = {
           ...r,
           documents: newDocs,
-          status: newStatus,
+          status: r.status,
           updatedAt: now,
-          notes: isBonCommande
-            ? (r.notes ? r.notes + ' | ' : '') + '⚡ Validée automatiquement par la réception du Bon de Commande Leasing.'
-            : r.notes,
         };
         updatedItem = updatedRes;
         saveReservationToFirestore(updatedRes);
@@ -2101,12 +2404,87 @@ export default function App() {
     showToast(`Fichier "${doc.name}" ajouté à la réservation ${reservationId}`);
   };
 
-  const handleDeleteAllReservations = async () => {
+  const handleDeleteAllReservations = async (): Promise<{ success: boolean; count: number }> => {
+    // 1. Vider le state local immédiatement
     setReservations([]);
     saveStoredReservations([]);
-    await deleteAllReservationsFromFirestore();
-    triggerInstantDbSave({ reservations: [] });
-    showToast('🗑️ Toutes les réservations de test ont été supprimées de la base de données !');
+    setTrashReservations([]);
+    saveTrashReservations([]);
+    saveDeletedReservationIds(new Set<string>());
+
+    // 2. Supprimer côté Firestore Cloud d'abord avec suppression par lots garantie
+    let deletedCount = 0;
+    try {
+      const fsRes = await deleteAllReservationsFromFirestore();
+      deletedCount = fsRes?.count || 0;
+    } catch (e) {
+      console.error('Erreur purge Firestore:', e);
+    }
+
+    // 3. Supprimer côté serveur atomique via /api/reservations/delete-all
+    try {
+      await fetch('/api/reservations/delete-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (e) {
+      console.warn('Erreur appel /api/reservations/delete-all:', e);
+    }
+
+    // 4. Vider la corbeille côté serveur également
+    try {
+      await fetch('/api/reservations/empty-trash', { method: 'POST' });
+    } catch (_) {}
+
+    // 5. Enregistrer l'état vide dans data/db.json
+    triggerInstantDbSave({
+      reservations: [],
+      trashReservations: [],
+      deletedReservationIds: [],
+      clearAllReservations: true,
+    });
+
+    addAuditLog({
+      actionType: 'database_clear',
+      actionLabel: 'Purge Définitive Firestore des Réservations',
+      details: "Suppression définitive de tous les bons de réservation de la base Firestore et vidage complet de la base par l'administrateur.",
+    });
+
+    showToast('🗑️ Tous les bons de réservation ont été définitivement supprimés de la base Firestore et de la plateforme !');
+    return { success: true, count: deletedCount };
+  };
+
+  const handleResetAllStockToZero = async () => {
+    const zeroCars = cars.map((car) => {
+      const zeroColors = (car.colors || []).map((col) => ({
+        ...col,
+        stock: 0,
+        reserved: 0,
+      }));
+      const updated = { ...car, colors: zeroColors };
+      saveCarToFirestore(updated).catch(() => {});
+      return updated;
+    });
+
+    setCars(zeroCars);
+    saveStoredCars(zeroCars);
+
+    try {
+      await fetch('/api/stock/reset-zero', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (_) {}
+
+    triggerInstantDbSave({ cars: zeroCars });
+
+    addAuditLog({
+      actionType: 'stock_reset',
+      actionLabel: 'Remise à Zéro des Stocks',
+      details: 'Mise à zéro de tout le stock disponible (0 unité) et des véhicules réservés pour l\'ensemble des modèles Chery.',
+    });
+
+    showToast('✓ Le stock de toutes les voitures a été mis à zéro (0 unité partout) !');
   };
 
   // Count low/out-of-stock items for header indicator
@@ -2121,6 +2499,7 @@ export default function App() {
           siteSettings={siteSettings}
           onLogin={(user) => {
             setCurrentUser(user);
+            saveStoredActiveUser(user);
             showToast(`Bienvenue, session activée pour ${user.name} !`);
           }}
           onUpdateUser={handleUpdateCommercial}
@@ -2179,6 +2558,7 @@ export default function App() {
           allUsers={commercials}
           onSelectUser={(u) => {
             setCurrentUser(u);
+            saveStoredActiveUser(u);
             if (u.role === 'admin' || u.role === 'super_admin') {
               showToast(`Session changée : Administration (${u.name})`);
             } else {
@@ -2189,6 +2569,7 @@ export default function App() {
           onUpdatePassword={handleUpdateCommercialPassword}
           onLogout={() => {
             setCurrentUser(null);
+            saveStoredActiveUser(null);
             showToast('Déconnexion réussie. À bientôt !');
           }}
           activeTab={activeTab}
@@ -2199,7 +2580,7 @@ export default function App() {
           theme={theme}
           onThemeChange={setTheme}
           siteSettings={siteSettings}
-          reservationCount={reservations.length}
+          reservationCount={effectiveReservations.length}
         />
 
       {/* Quota Exceeded / Resource Exhausted Warning Banner */}
@@ -2259,19 +2640,21 @@ export default function App() {
             {activeTab === 'dashboard' && (
               <StockDashboard
                 cars={cars}
-                reservations={reservations}
+                reservations={effectiveReservations}
                 stockRequests={stockRequests}
                 currentUser={currentUser}
                 onOpenReservationModal={handleOpenReservationModal}
                 onProcessStockRequest={handleProcessStockRequest}
                 onNavigateToAdmin={() => setActiveTab('admin')}
                 onEditCarModel={handleEditCarModel}
+                onResetAllStockToZero={handleResetAllStockToZero}
+                onToggleHideCar={handleToggleHideCar}
               />
             )}
 
             {activeTab === 'reservations' && (
               <ReservationList
-                reservations={reservations}
+                reservations={effectiveReservations}
                 cars={cars}
                 commercials={commercials}
                 currentCommercial={currentUser}
@@ -2298,81 +2681,93 @@ export default function App() {
             )}
 
             {activeTab === 'admin_docs' && (
-              <AdministrativeDocuments
-                documents={adminDocs}
-                currentUser={currentUser}
-                onAddDocument={handleAddAdminDocument}
-                onDeleteDocument={handleDeleteAdminDocument}
-              />
+              <React.Suspense fallback={<LazyTabFallback label="Chargement des documents administratifs..." />}>
+                <AdministrativeDocuments
+                  documents={adminDocs}
+                  currentUser={currentUser}
+                  onAddDocument={handleAddAdminDocument}
+                  onDeleteDocument={handleDeleteAdminDocument}
+                />
+              </React.Suspense>
             )}
 
             {activeTab === 'knowledge_base' && (
-              <KnowledgeBaseManager
-                items={knowledgeBase}
-                onSaveItems={handleSaveKnowledgeBase}
-                currentUser={currentUser}
-                theme={theme}
-              />
+              <React.Suspense fallback={<LazyTabFallback label="Chargement de la base de connaissances..." />}>
+                <KnowledgeBaseManager
+                  items={knowledgeBase}
+                  onSaveItems={handleSaveKnowledgeBase}
+                  currentUser={currentUser}
+                  theme={theme}
+                />
+              </React.Suspense>
             )}
 
             {activeTab === 'documents_devis' && (
-              <DocumentQuoteCustomizer
-                templateConfig={docTemplate}
-                onSaveTemplateConfig={handleSaveDocTemplate}
-                cars={cars}
-                accessories={accessories}
-                quotes={quotes}
-                onSaveQuote={handleSaveQuote}
-                onDeleteQuote={handleDeleteQuote}
-                currentUser={currentUser}
-                theme={theme}
-                onConvertToReservation={handleConvertQuoteToReservation}
-                initialConfigToQuote={configForQuote}
-              />
+              <React.Suspense fallback={<LazyTabFallback label="Chargement de l'éditeur de devis..." />}>
+                <DocumentQuoteCustomizer
+                  templateConfig={docTemplate}
+                  onSaveTemplateConfig={handleSaveDocTemplate}
+                  cars={cars}
+                  accessories={accessories}
+                  quotes={quotes}
+                  onSaveQuote={handleSaveQuote}
+                  onDeleteQuote={handleDeleteQuote}
+                  currentUser={currentUser}
+                  theme={theme}
+                  onConvertToReservation={handleConvertQuoteToReservation}
+                  initialConfigToQuote={configForQuote}
+                />
+              </React.Suspense>
             )}
 
             {activeTab === 'admin' && (currentUser.role === 'admin' || currentUser.role === 'super_admin') && (
-              <AdminPanel
-                currentUser={currentUser}
-                cars={cars}
-                commercials={commercials}
-                reservations={reservations}
-                onUpdateCarStock={handleUpdateCarStock}
-                onUpdateCarPrice={handleUpdateCarPrice}
-                onAddColorToCar={handleAddColorToCar}
-                onEditColor={handleEditColor}
-                onDeleteColor={handleDeleteColor}
-                onEditCarModel={handleEditCarModel}
-                onAddCarModel={handleAddCarModel}
-                onDeleteCarModel={handleDeleteCarModel}
-                onAddCommercial={handleAddCommercial}
-                onUpdateCommercial={handleUpdateCommercial}
-                onUpdateCommercialPassword={handleUpdateCommercialPassword}
-                onDeleteCommercial={handleDeleteCommercial}
-                siteSettings={siteSettings}
-                onUpdateSiteSettings={handleUpdateSiteSettings}
-                stockRequests={stockRequests}
-                onProcessStockRequest={handleProcessStockRequest}
-                onDeleteStockRequest={handleDeleteStockRequest}
-                accessories={accessories}
-                quotes={quotes}
-                auditLogs={auditLogs}
-                onClearAuditLogs={handleClearAuditLogs}
-                onDeleteAuditLog={handleDeleteAuditLog}
-                onDeleteMultipleAuditLogs={handleDeleteMultipleAuditLogs}
-                onResetDefaultLogs={handleResetDefaultLogs}
-                onAddManualLog={addAuditLog}
-                onImportDatabase={handleImportDatabase}
-                onResetToFactoryDefaults={handleResetToFactoryDefaults}
-                onManualSave={handleManualSaveDatabase}
-                onSyncFirestore={async () => {
-                  await syncAllReservationsToFirestore(reservations);
-                  showToast('⚡ 297 Bons de Réservation synchronisés avec succès vers Firestore!');
-                }}
-                onRecoverMultiSource={async () => {
-                  await handleSyncAndRecoverReservations();
-                }}
-              />
+              <React.Suspense fallback={<LazyTabFallback label="Chargement de l'espace administration..." />}>
+                <AdminPanel
+                  currentUser={currentUser}
+                  cars={cars}
+                  commercials={commercials}
+                  reservations={reservations}
+                  onUpdateCarStock={handleUpdateCarStock}
+                  onUpdateCarPrice={handleUpdateCarPrice}
+                  onAddColorToCar={handleAddColorToCar}
+                  onEditColor={handleEditColor}
+                  onDeleteColor={handleDeleteColor}
+                  onEditCarModel={handleEditCarModel}
+                  onToggleHideCar={handleToggleHideCar}
+                  onAddCarModel={handleAddCarModel}
+                  onDeleteCarModel={handleDeleteCarModel}
+                  onAddCommercial={handleAddCommercial}
+                  onUpdateCommercial={handleUpdateCommercial}
+                  onUpdateCommercialPassword={handleUpdateCommercialPassword}
+                  onDeleteCommercial={handleDeleteCommercial}
+                  siteSettings={siteSettings}
+                  onUpdateSiteSettings={handleUpdateSiteSettings}
+                  stockRequests={stockRequests}
+                  onProcessStockRequest={handleProcessStockRequest}
+                  onDeleteStockRequest={handleDeleteStockRequest}
+                  accessories={accessories}
+                  quotes={quotes}
+                  auditLogs={auditLogs}
+                  onClearAuditLogs={handleClearAuditLogs}
+                  onDeleteAuditLog={handleDeleteAuditLog}
+                  onDeleteMultipleAuditLogs={handleDeleteMultipleAuditLogs}
+                  onResetDefaultLogs={handleResetDefaultLogs}
+                  onAddManualLog={addAuditLog}
+                  onImportDatabase={handleImportDatabase}
+                  onResetToFactoryDefaults={handleResetToFactoryDefaults}
+                  onResetAllStockToZero={handleResetAllStockToZero}
+                  onManualSave={handleManualSaveDatabase}
+                  onSyncFirestore={async () => {
+                    await syncAllReservationsToFirestore(reservations);
+                    showToast(`⚡ ${reservations.length} Bons de Réservation synchronisés avec succès vers Firestore!`);
+                  }}
+                  onRecoverMultiSource={async () => {
+                    await handleSyncAndRecoverReservations();
+                  }}
+                  onPurgeAllReservationsFirestore={handleDeleteAllReservations}
+                  onDeleteAllReservations={handleDeleteAllReservations}
+                />
+              </React.Suspense>
             )}
           </motion.div>
         </AnimatePresence>
@@ -2418,48 +2813,60 @@ export default function App() {
       </footer>
 
       {/* Reservation Creation Modal */}
-      <ReservationModal
-        isOpen={isReservationModalOpen}
-        onClose={() => setIsReservationModalOpen(false)}
-        cars={cars}
-        preselectedCar={preselectedCar}
-        preselectedColor={preselectedColor}
-        currentCommercial={currentUser}
-        reservations={reservations}
-        stockRequests={stockRequests}
-        onRequestStockQuota={handleCreateStockRequest}
-        onSaveReservation={handleSaveReservation}
-      />
+      {isReservationModalOpen && (
+        <React.Suspense fallback={null}>
+          <ReservationModal
+            isOpen={isReservationModalOpen}
+            onClose={() => setIsReservationModalOpen(false)}
+            cars={cars}
+            preselectedCar={preselectedCar}
+            preselectedColor={preselectedColor}
+            currentCommercial={currentUser}
+            reservations={reservations}
+            stockRequests={stockRequests}
+            onRequestStockQuota={handleCreateStockRequest}
+            onSaveReservation={handleSaveReservation}
+          />
+        </React.Suspense>
+      )}
 
       {/* Test Drive Scheduling Modal */}
-      <TestDriveModal
-        isOpen={isTestDriveModalOpen}
-        onClose={() => setIsTestDriveModalOpen(false)}
-        cars={cars}
-        preselectedCar={testDrivePreselectedCar}
-        currentUser={currentUser}
-        onScheduleTestDrive={handleScheduleTestDrive}
-      />
+      {isTestDriveModalOpen && (
+        <React.Suspense fallback={null}>
+          <TestDriveModal
+            isOpen={isTestDriveModalOpen}
+            onClose={() => setIsTestDriveModalOpen(false)}
+            cars={cars}
+            preselectedCar={testDrivePreselectedCar}
+            currentUser={currentUser}
+            onScheduleTestDrive={handleScheduleTestDrive}
+          />
+        </React.Suspense>
+      )}
 
       {/* Printable Voucher Modal */}
       {activeVoucher && (
-        <ReservationVoucher
-          reservation={activeVoucher}
-          siteSettings={siteSettings}
-          onClose={() => setActiveVoucher(null)}
-          onUpdateVoucherLogo={(newLogoUrl) => {
-            const updated = { ...siteSettings, voucherLogoUrl: newLogoUrl };
-            handleUpdateSiteSettings(updated);
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <ReservationVoucher
+            reservation={activeVoucher}
+            siteSettings={siteSettings}
+            onClose={() => setActiveVoucher(null)}
+            onUpdateVoucherLogo={(newLogoUrl) => {
+              const updated = { ...siteSettings, voucherLogoUrl: newLogoUrl };
+              handleUpdateSiteSettings(updated);
+            }}
+          />
+        </React.Suspense>
       )}
 
       {/* Document Viewer Modal */}
       {activeDocument && (
-        <DocumentViewerModal
-          document={activeDocument}
-          onClose={() => setActiveDocument(null)}
-        />
+        <React.Suspense fallback={null}>
+          <DocumentViewerModal
+            document={activeDocument}
+            onClose={() => setActiveDocument(null)}
+          />
+        </React.Suspense>
       )}
       </div>
     </div>

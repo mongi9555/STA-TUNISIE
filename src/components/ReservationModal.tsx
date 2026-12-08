@@ -25,6 +25,12 @@ import {
   validatePhysicalAddress,
   validateMatriculeFiscale,
 } from '../utils/clientValidation';
+import { DocumentUploadPopups } from './DocumentUploadPopups';
+import {
+  DocumentPopupState,
+  formatFileSize,
+  uploadDocumentWithProgress,
+} from '../utils/documentUpload';
 import {
   X,
   Car,
@@ -135,6 +141,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   // Step 3: Documents Uploaded (Permis removed!)
   const [documents, setDocuments] = useState<UploadedDocument[]>([]);
   const [docCategory, setDocCategory] = useState<UploadedDocument['category']>('cin_recto');
+  const [uploadPopupState, setUploadPopupState] = useState<DocumentPopupState | null>(null);
 
   // Step 4: Financials & Payment Deposit & Dates
   const [depositAmount, setDepositAmount] = useState<number>(0);
@@ -217,6 +224,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
     // Reset docs
     setDocuments([]);
     setDocCategory('cin_recto');
+    setUploadPopupState(null);
 
     // Reset financials
     setPaymentMethod('Chèque Certifié');
@@ -238,13 +246,13 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Esc') {
+      if ((e.key === 'Escape' || e.key === 'Esc') && !uploadPopupState) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, uploadPopupState]);
 
   if (!isOpen) return null;
 
@@ -472,56 +480,100 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
     setExpectedDeliveryDate(calculateDeliveryDate(newEta, 30));
   };
 
-  // Handle file uploads (Base64 reader + compression)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle file uploads avec popups de progression et de confirmation
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    Array.from(files).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const rawDataUrl = event.target?.result as string;
-        let finalUrl = rawDataUrl;
-
-        try {
-          if (file.type.startsWith('image/')) {
-            finalUrl = await compressImageDataUrl(rawDataUrl);
-          }
-        } catch (_) {}
-
-        const sizeFormatted = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-
-        const newDoc: UploadedDocument = {
-          id: 'doc-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-          name: file.name,
-          category: docCategory,
-          fileType: file.type,
-          dataUrl: finalUrl,
-          sizeFormatted: sizeFormatted,
-          uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        };
-
-        setDocuments((prev) => [...prev, newDoc]);
-      };
-      reader.readAsDataURL(file);
-    });
-
+    const fileList = Array.from(files);
     e.target.value = '';
+
+    let workingDocs = [...documents];
+    const newlyUploaded: UploadedDocument[] = [];
+    const activeCategory = docCategory;
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      setUploadPopupState({
+        phase: 'uploading',
+        currentIndex: i + 1,
+        totalCount: fileList.length,
+        currentFileName: file.name,
+        currentCategory: activeCategory,
+        currentFileSize: formatFileSize(file.size),
+        progress: 5,
+        stage: 'reading',
+        uploadedDocs: [...newlyUploaded],
+        clientType,
+        allDocuments: workingDocs,
+        contextLabel: 'Création — Nouveau bon de réservation',
+      });
+
+      try {
+        const newDoc = await uploadDocumentWithProgress(file, activeCategory, (pct, stage) => {
+          setUploadPopupState((prev) =>
+            prev && prev.phase === 'uploading'
+              ? { ...prev, progress: pct, stage }
+              : prev
+          );
+        });
+
+        workingDocs = [...workingDocs, newDoc];
+        newlyUploaded.push(newDoc);
+        setDocuments(workingDocs);
+
+        // Courte pause visuelle pour afficher 100% avant la popup de confirmation
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      } catch (_) {
+        // Ignorer un fichier illisible sans bloquer les suivants
+      }
+    }
+
+    if (newlyUploaded.length > 0) {
+      setUploadPopupState({
+        phase: 'completed',
+        currentIndex: fileList.length,
+        totalCount: fileList.length,
+        currentFileName: newlyUploaded[newlyUploaded.length - 1].name,
+        currentCategory: activeCategory,
+        currentFileSize: newlyUploaded[newlyUploaded.length - 1].sizeFormatted,
+        progress: 100,
+        stage: 'finalizing',
+        uploadedDocs: newlyUploaded,
+        clientType,
+        allDocuments: workingDocs,
+        contextLabel: 'Création — Nouveau bon de réservation',
+      });
+    } else {
+      setUploadPopupState(null);
+    }
   };
 
   const removeDocument = (id: string) => {
     setDocuments((prev) => prev.filter((d) => d.id !== id));
   };
 
-  // Form Validation stricte avec blocage impératif de toute mention générique "( chery client )"
-  const validateForm = (): boolean => {
-    const errs: Record<string, string> = {};
+  // Calcul dynamique et en temps réel de tous les champs obligatoires manquants ou invalides
+  const computeMissingFields = (): string[] => {
+    const missing: string[] = [];
 
+    // 1. Choix du ou des véhicules
     if (selectedVehicles.length === 0) {
-      errs.vehicles = 'Veuillez sélectionner au moins un véhicule Chery';
+      missing.push("Sélection d'au moins un véhicule Chery avec sa teinte");
+    } else {
+      for (const v of selectedVehicles) {
+        const car = cars.find((c) => c.id === v.carId);
+        const color = car?.colors.find((col) => col.id === v.colorChosen.id);
+        const availableStock = color ? color.stock : 0;
+        if (availableStock <= 0) {
+          missing.push(`Véhicule ${v.carName} (${v.colorChosen.name}) en rupture de stock (0 disponible)`);
+        } else if (v.quantity > availableStock) {
+          missing.push(`Quantité demandée (${v.quantity}) supérieure au stock disponible (${availableStock}) pour ${v.carName}`);
+        }
+      }
     }
 
-    // Validation approfondie des coordonnées clients
+    // 2. Coordonnées complètes du client (Particulier ou Société)
     if (clientType === 'personne_physique') {
       const clientValidation = validateFullClientInfo({
         type: 'personne_physique',
@@ -535,9 +587,10 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
           adresse: physiqueAdresse,
         },
       });
-
       if (!clientValidation.isValid) {
-        Object.assign(errs, clientValidation.errors);
+        Object.values(clientValidation.errors).forEach((err) => {
+          if (!missing.includes(err)) missing.push(err);
+        });
       }
     } else {
       const societeValidation = validateFullClientInfo({
@@ -552,40 +605,78 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
           registreCommerce: societeRegistreCommerce,
         },
       });
-
       if (!societeValidation.isValid) {
-        Object.assign(errs, societeValidation.errors);
+        Object.values(societeValidation.errors).forEach((err) => {
+          if (!missing.includes(err)) missing.push(err);
+        });
       }
     }
 
-    // Rule: For cash/comptant payments, deposit is required
+    // 3. Modalités Financières & Acompte
     if (!isLeasing && depositAmount <= 0) {
-      errs.depositAmount =
-        "Pour les paiements au comptant (Espèces, Chèque, Virement), l'acompte est obligatoire (supérieur à 0 TND)";
+      missing.push("Acompte obligatoire supérieur à 0 TND pour ce mode de règlement");
     }
 
-    // Validation stricte du stock disponible pour chaque véhicule sélectionné
-    for (const v of selectedVehicles) {
-      const car = cars.find((c) => c.id === v.carId);
-      const color = car?.colors.find((col) => col.id === v.colorChosen.id);
-      const availableStock = color ? color.stock : 0;
-      if (availableStock <= 0) {
-        errs.vehicles = `Le véhicule ${v.carName} (teinte ${v.colorChosen.name}) est en rupture de stock (0 disponible).`;
-        break;
+    // 4. Documents & Pièces Jointes Obligatoires
+    if (clientType === 'personne_physique') {
+      if (documents.length < 3) {
+        missing.push(
+          `Au moins 3 pièces justificatives obligatoires pour un client particulier (ex: CIN Recto, CIN Verso, Justificatif Acompte/Reçu) — Actuellement : ${documents.length}/3 pièce${documents.length > 1 ? 's' : ''}`
+        );
       }
-      if (v.quantity > availableStock) {
-        errs.vehicles = `Quantité demandée (${v.quantity}) supérieure au stock disponible (${availableStock}) pour ${v.carName} (${v.colorChosen.name}).`;
-        break;
+    } else {
+      // Société : Extrait RNE ET Justificatif d'acompte ou bon de commande
+      const hasRNE = documents.some(
+        (d) =>
+          d.category === 'registre_commerce' ||
+          d.name.toLowerCase().includes('rne') ||
+          d.name.toLowerCase().includes('registre')
+      );
+      if (!hasRNE) {
+        missing.push("Pièce jointe obligatoire pour société : Extrait RNE (Registre National des Entreprises)");
+      }
+
+      const hasPaymentOrBC = documents.some(
+        (d) =>
+          ['quittance_acompte', 'cheque_reservation', 'virement_bancaire', 'bon_commande', 'accord_leasing'].includes(
+            d.category
+          ) ||
+          d.name.toLowerCase().includes('bon de commande') ||
+          d.name.toLowerCase().includes('acompte') ||
+          d.name.toLowerCase().includes('cheque') ||
+          d.name.toLowerCase().includes('recu')
+      );
+      if (!hasPaymentOrBC) {
+        missing.push("Pièce jointe obligatoire pour société : Justificatif d'acompte (reçu/chèque/virement) ou Bon de commande");
       }
     }
 
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
+    return missing;
+  };
+
+  const missingFields = computeMissingFields();
+  const isFormValid = missingFields.length === 0;
+
+  // Form Validation stricte avec blocage impératif de toute mention générique ou information manquante
+  const validateForm = (): boolean => {
+    const errs: Record<string, string> = {};
+    const missing = computeMissingFields();
+
+    if (missing.length > 0) {
+      missing.forEach((err, idx) => {
+        errs[`missing_${idx}`] = err;
+      });
+      setErrors(errs);
+      return false;
+    }
+
+    setErrors({});
+    return true;
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateForm() || selectedVehicles.length === 0) return;
+    if (!isFormValid || !validateForm() || selectedVehicles.length === 0) return;
 
     // Chronological ID generation
     const resId = generateChronologicalReservationId(reservations);
@@ -597,11 +688,11 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       (d) => d.category === 'accord_leasing' || d.name.toLowerCase().includes('accord')
     );
 
-    // Automated leasing rule evaluation
-    let autoStatus: Reservation['status'] = 'En attente';
-    if (isLeasing && hasBonCommande) {
-      autoStatus = 'Confirmée';
-    }
+    // Règle d'entreprise STA stricte :
+    // Les commerciaux n'ont pas l'accès de confirmer les bons de réservation.
+    // Tout nouveau bon de réservation est initialisé STRICTEMENT avec le statut 'En attente'.
+    // Seul un administrateur STA est habilité à vérifier le dossier et confirmer la réservation.
+    const autoStatus: Reservation['status'] = 'En attente';
 
     let leasingNote = notes;
     if (paymentMethod === 'Leasing' || hasAccordLeasing || hasBonCommande) {
@@ -961,14 +1052,16 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                     onChange={(e) => handleAddCarChange(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-red-500 font-medium"
                   >
-                    {cars.map((car) => {
-                      const totalStock = car.colors.reduce((s, c) => s + c.stock, 0);
-                      return (
-                        <option key={car.id} value={car.id}>
-                          {car.name} — {car.priceTND.toLocaleString()} TND ({totalStock} dispo)
-                        </option>
-                      );
-                    })}
+                    {cars
+                      .filter((car) => !car.isHidden || car.id === addCarId)
+                      .map((car) => {
+                        const totalStock = car.colors.reduce((s, c) => s + c.stock, 0);
+                        return (
+                          <option key={car.id} value={car.id}>
+                            {car.name} — {car.priceTND.toLocaleString()} TND ({totalStock} dispo)
+                          </option>
+                        );
+                      })}
                   </select>
                 </div>
 
@@ -1143,11 +1236,10 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                     type="text"
                     name="client_cin"
                     autoComplete="off"
-                    maxLength={8}
                     required
                     placeholder="ex: 08765432"
                     value={physiqueCin}
-                    onChange={(e) => setPhysiqueCin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    onChange={(e) => setPhysiqueCin(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                   {errors.physiqueCin && <p className="text-[11px] text-red-400 mt-1 font-medium">{errors.physiqueCin}</p>}
@@ -1181,11 +1273,10 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                       type="tel"
                       name="client_phone"
                       autoComplete="off"
-                      maxLength={8}
                       required
                       placeholder="ex: 22100200"
                       value={physiqueTel}
-                      onChange={(e) => setPhysiqueTel(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      onChange={(e) => setPhysiqueTel(e.target.value)}
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-13 pr-3 py-2 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500"
                     />
                   </div>
@@ -1193,12 +1284,14 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">Adresse Email :</label>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Adresse Email <span className="text-[10px] text-slate-400 font-normal">(Facultatif)</span> :
+                  </label>
                   <input
                     type="email"
                     name="client_email"
                     autoComplete="off"
-                    placeholder="ex: client@gmail.com"
+                    placeholder="ex: client@gmail.com (optionnel)"
                     value={physiqueEmail}
                     onChange={(e) => setPhysiqueEmail(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500"
@@ -1312,11 +1405,10 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                       type="tel"
                       name="company_phone"
                       autoComplete="off"
-                      maxLength={8}
                       required
                       placeholder="ex: 71800900"
                       value={societeTel}
-                      onChange={(e) => setSocieteTel(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      onChange={(e) => setSocieteTel(e.target.value)}
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-13 pr-3 py-2 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500"
                     />
                   </div>
@@ -1324,12 +1416,14 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">Email Professionnel :</label>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Email Professionnel <span className="text-[10px] text-slate-400 font-normal">(Facultatif)</span> :
+                  </label>
                   <input
                     type="email"
                     name="company_email"
                     autoComplete="off"
-                    placeholder="ex: direction@societe.tn"
+                    placeholder="ex: direction@societe.tn (optionnel)"
                     value={societeEmail}
                     onChange={(e) => setSocieteEmail(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500"
@@ -1373,20 +1467,42 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                 </p>
               </div>
 
-              <span
-                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border shrink-0 flex items-center gap-1.5 ${
-                  clientType === 'personne_physique'
-                    ? 'bg-blue-950/40 text-blue-300 border-blue-800/60'
-                    : 'bg-amber-950/40 text-amber-300 border-amber-800/60'
-                }`}
-              >
-                {clientType === 'personne_physique' ? (
-                  <User className="w-3.5 h-3.5" />
-                ) : (
-                  <Building className="w-3.5 h-3.5" />
-                )}
-                <span>{clientType === 'personne_physique' ? 'Particulier' : 'Société'}</span>
-              </span>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border shrink-0 flex items-center gap-1.5 ${
+                    documents.length > 0
+                      ? 'bg-emerald-950/60 text-emerald-300 border-emerald-600/50'
+                      : 'bg-red-950/60 text-red-300 border-red-600/60'
+                  }`}
+                >
+                  {documents.length > 0 ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{documents.length} pièce(s) jointe(s)</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 text-red-400" />
+                      <span>1 pièce jointe obligatoire</span>
+                    </>
+                  )}
+                </span>
+
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border shrink-0 flex items-center gap-1.5 ${
+                    clientType === 'personne_physique'
+                      ? 'bg-blue-950/40 text-blue-300 border-blue-800/60'
+                      : 'bg-amber-950/40 text-amber-300 border-amber-800/60'
+                  }`}
+                >
+                  {clientType === 'personne_physique' ? (
+                    <User className="w-3.5 h-3.5" />
+                  ) : (
+                    <Building className="w-3.5 h-3.5" />
+                  )}
+                  <span>{clientType === 'personne_physique' ? 'Particulier' : 'Société'}</span>
+                </span>
+              </div>
             </div>
 
             {/* Checklist Guide Badges - PERMIS SUPPRIMÉ */}
@@ -1923,19 +2039,19 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
               />
             </div>
 
-            {/* Récapitulatif d'erreur de validation & blocage */}
-            {Object.keys(errors).length > 0 && (
-              <div className="p-3.5 bg-red-950/80 border border-red-500 rounded-xl space-y-1.5 animate-in fade-in">
-                <div className="flex items-center gap-2 text-red-300 font-bold text-xs">
-                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
-                  <span>Création bloquée : Coordonnées obligatoires incomplètes ou profil factice</span>
+            {/* Récapitulatif d'erreur de validation & blocage immédiat */}
+            {missingFields.length > 0 && (
+              <div className="p-4 bg-red-950/90 border-2 border-red-500 rounded-xl space-y-2 animate-in fade-in shadow-xl">
+                <div className="flex items-center gap-2 text-red-300 font-extrabold text-xs">
+                  <AlertCircle className="w-5 h-5 text-red-400 shrink-0" />
+                  <span>⚠️ Création du bon bloquée — {missingFields.length} information(s) requise(s) manquante(s) :</span>
                 </div>
                 <p className="text-[11px] text-red-200">
-                  La création avec « ( chery client ) » ou sans coordonnées réelles est strictement interdite. Veuillez corriger :
+                  Tous les champs du formulaire ainsi qu'au moins une pièce jointe (ex: CIN, bon de commande, quittance) doivent être obligatoirement remplis pour enregistrer ce bon :
                 </p>
-                <ul className="text-[11px] text-red-300 list-disc list-inside space-y-0.5 font-medium pl-1">
-                  {Object.values(errors).map((err, i) => (
-                    <li key={i}>{err}</li>
+                <ul className="text-[11px] text-red-300 list-disc list-inside space-y-1 font-semibold pl-1 max-h-48 overflow-y-auto">
+                  {missingFields.map((field, i) => (
+                    <li key={i}>{field}</li>
                   ))}
                 </ul>
               </div>
@@ -1944,9 +2060,11 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
 
           {/* Form Actions - Button type='button' prevents Chrome's password manager trigger */}
           <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
-              <span>Statut initial : <strong>En attente</strong> (aucun stock n'est déduit tant qu'elle n'est pas confirmée).</span>
+            <div className="text-[11px] text-amber-300 bg-amber-950/50 border border-amber-500/40 px-3 py-1.5 rounded-xl flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                Statut initial : <strong>En attente</strong>. Conformément aux procédures STA, seuls les administrateurs valident et confirment le bon après vérification des informations et des pièces jointes.
+              </span>
             </div>
 
             <div className="flex items-center justify-end gap-2.5">
@@ -1961,15 +2079,39 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
               <button
                 type="button"
                 onClick={handleSubmit}
-                className="px-6 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all shadow-lg bg-red-600 hover:bg-red-500 text-white shadow-red-600/30 cursor-pointer"
+                disabled={!isFormValid}
+                className={`px-6 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all shadow-lg ${
+                  !isFormValid
+                    ? 'bg-slate-800 text-slate-400 border border-red-500/40 cursor-not-allowed opacity-60'
+                    : 'bg-red-600 hover:bg-red-500 text-white shadow-red-600/30 cursor-pointer active:scale-95'
+                }`}
+                title={
+                  !isFormValid
+                    ? `Création bloquée : ${missingFields.length} information(s) obligatoire(s) manquante(s)`
+                    : 'Valider et générer le bon de réservation'
+                }
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Valider et enregistrer ({totalVehiclesCount} véhicule{totalVehiclesCount > 1 ? 's' : ''})</span>
+                {!isFormValid ? (
+                  <>
+                    <Lock className="w-4 h-4 text-red-400" />
+                    <span>Bon de réservation bloqué ({missingFields.length} manquant{missingFields.length > 1 ? 's' : ''})</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Valider et enregistrer ({totalVehiclesCount} véhicule{totalVehiclesCount > 1 ? 's' : ''})</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
         </form>
       </div>
+
+      <DocumentUploadPopups
+        state={uploadPopupState}
+        onClose={() => setUploadPopupState(null)}
+      />
     </div>
   );
 };

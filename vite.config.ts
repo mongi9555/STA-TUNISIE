@@ -29,8 +29,11 @@ export default defineConfig(() => {
             if (id.includes('node_modules/firebase')) {
               return 'firebase';
             }
-            if (id.includes('node_modules/lucide-react') || id.includes('node_modules/motion')) {
-              return 'ui-icons';
+            if (id.includes('node_modules/lucide-react')) {
+              return 'lucide-icons';
+            }
+            if (id.includes('node_modules/motion')) {
+              return 'framer-motion';
             }
           },
         },

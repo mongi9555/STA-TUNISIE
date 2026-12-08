@@ -21,6 +21,9 @@ import {
   Ruler,
   Camera,
   Upload,
+  RotateCcw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { TechSpecModal } from './TechSpecModal';
 import { CarPhotoUploadModal } from './CarPhotoUploadModal';
@@ -34,6 +37,8 @@ interface StockDashboardProps {
   onProcessStockRequest?: (id: string, status: 'Approuvé' | 'Refusé') => void;
   onNavigateToAdmin?: () => void;
   onEditCarModel?: (updatedCar: CarModel) => void;
+  onResetAllStockToZero?: () => void;
+  onToggleHideCar?: (carId: string, isHidden: boolean) => void;
 }
 
 export const StockDashboard: React.FC<StockDashboardProps> = ({
@@ -44,13 +49,16 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
   onProcessStockRequest,
   onNavigateToAdmin,
   onEditCarModel,
+  onResetAllStockToZero,
+  onToggleHideCar,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock'>('all');
+  const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'hidden'>('all');
   const [sortBy, setSortBy] = useState<CarSortOption>('price-asc');
   const [selectedSpecCar, setSelectedSpecCar] = useState<CarModel | null>(null);
   const [selectedPhotoCar, setSelectedPhotoCar] = useState<CarModel | null>(null);
+  const [isResetStockModalOpen, setIsResetStockModalOpen] = useState<boolean>(false);
 
   // Model-based metrics (instead of color counts or reservations)
   const totalVehiclesAvailable = useMemo(() => {
@@ -96,12 +104,17 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
       const totalStock = car.colors.reduce((sum, c) => sum + c.stock, 0);
       let matchesStock = true;
       if (stockFilter === 'in_stock') {
-        matchesStock = totalStock > 3;
+        matchesStock = totalStock > 3 && !car.isHidden;
       } else if (stockFilter === 'low_stock') {
-        matchesStock = totalStock > 0 && totalStock <= 3;
+        matchesStock = totalStock > 0 && totalStock <= 3 && !car.isHidden;
       } else if (stockFilter === 'out_of_stock') {
-        matchesStock = totalStock === 0;
+        matchesStock = totalStock === 0 && !car.isHidden;
+      } else if (stockFilter === 'hidden') {
+        matchesStock = Boolean(car.isHidden);
       }
+
+      const isUserAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
+      if (car.isHidden && !isUserAdmin && stockFilter !== 'hidden') return false;
 
       return matchesSearch && matchesCategory && matchesStock;
     });
@@ -239,6 +252,24 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
         </div>
       </div>
 
+      {/* Barre d'action rapide administrateur : Remise à zéro des stocks */}
+      {currentUser && (currentUser.role === 'admin' || currentUser.role === 'super_admin') && onResetAllStockToZero && (
+        <div className="bg-slate-900/80 border border-red-900/40 rounded-2xl p-3 px-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs shadow-md">
+          <div className="flex items-center gap-2 text-slate-300">
+            <span className="w-2 h-2 rounded-full bg-red-400 shrink-0"></span>
+            <span>Gestion globale du parc véhicules : Réinitialiser le stock de tous les modèles à zéro (0 unité).</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsResetStockModalOpen(true)}
+            className="w-full sm:w-auto px-3.5 py-2 bg-red-950/70 hover:bg-red-700 text-red-300 hover:text-white font-bold text-xs rounded-xl border border-red-800/80 hover:border-red-500 flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-red-400" />
+            <span>Mettre tout le stock à zéro (0 unité)</span>
+          </button>
+        </div>
+      )}
+
       {/* Filters & Sorting Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
@@ -299,7 +330,7 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
             </div>
 
             {/* Stock Level Filter */}
-            <div className="flex bg-slate-950 p-1 border border-slate-800 rounded-xl text-xs font-medium shrink-0">
+            <div className="flex bg-slate-950 p-1 border border-slate-800 rounded-xl text-xs font-medium shrink-0 flex-wrap">
               <button
                 onClick={() => setStockFilter('all')}
                 className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
@@ -332,6 +363,20 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
               >
                 Épuisé
               </button>
+              {currentUser && (currentUser.role === 'admin' || currentUser.role === 'super_admin') && (
+                <button
+                  onClick={() => setStockFilter('hidden')}
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1 ${
+                    stockFilter === 'hidden'
+                      ? 'bg-rose-600 text-white shadow ring-1 ring-rose-400 font-bold'
+                      : 'text-rose-400 hover:text-rose-300'
+                  }`}
+                  title="Afficher uniquement les véhicules masqués du catalogue"
+                >
+                  <EyeOff className="w-3 h-3" />
+                  <span>Masquées ({cars.filter((c) => c.isHidden).length})</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -448,7 +493,13 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
                   </span>
                 </div>
 
-                <div className="absolute top-3 right-3">
+                <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                  {car.isHidden && (
+                    <span className="px-2.5 py-1 bg-rose-950/95 backdrop-blur text-rose-300 border border-rose-500/60 font-extrabold text-xs rounded-lg shadow flex items-center gap-1 animate-pulse">
+                      <EyeOff className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Masquée du Catalogue</span>
+                    </span>
+                  )}
                   <span
                     className={`px-2.5 py-1 text-xs font-extrabold rounded-lg shadow font-mono ${
                       totalCarStock > 5
@@ -560,21 +611,58 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
 
                 {/* Card Action Buttons for whole car */}
                 <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPhotoCar(car)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 border border-amber-500/30 flex items-center gap-1.5 transition-colors cursor-pointer"
-                    title="Gérer et téléverser des photos pour ce modèle"
-                  >
-                    <Camera className="w-4 h-4 text-amber-400" />
-                    <span>Photos ({1 + (car.galleryImages?.length || 0)})</span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPhotoCar(car)}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 border border-amber-500/30 flex items-center gap-1.5 transition-colors cursor-pointer"
+                      title="Gérer et téléverser des photos pour ce modèle"
+                    >
+                      <Camera className="w-4 h-4 text-amber-400" />
+                      <span>Photos ({1 + (car.galleryImages?.length || 0)})</span>
+                    </button>
+
+                    {/* Bouton Masquer / Afficher du Catalogue (Admins & Super Admins) */}
+                    {currentUser && (currentUser.role === 'admin' || currentUser.role === 'super_admin') && (
+                      car.isHidden ? (
+                        <button
+                          type="button"
+                          onClick={() => onToggleHideCar?.(car.id, false)}
+                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-500/50 flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                          title="Rendre cette voiture visible dans le catalogue et les réservations"
+                        >
+                          <Eye className="w-4 h-4 text-emerald-400" />
+                          <span>Afficher au Catalogue</span>
+                        </button>
+                      ) : totalCarStock === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onToggleHideCar?.(car.id, true)}
+                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-900/90 hover:bg-rose-800 text-rose-200 border border-rose-500/60 flex items-center gap-1.5 transition-all cursor-pointer shadow-md shadow-rose-950/50 animate-pulse"
+                          title="Masquer cette voiture sans stock du catalogue et des disponibilités"
+                        >
+                          <EyeOff className="w-4 h-4 text-rose-300" />
+                          <span>Masquer (Stock 0)</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onToggleHideCar?.(car.id, true)}
+                          className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-rose-300 border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer"
+                          title="Masquer ce modèle du catalogue"
+                        >
+                          <EyeOff className="w-4 h-4 text-slate-400" />
+                          <span>Masquer</span>
+                        </button>
+                      )
+                    )}
+                  </div>
 
                   <button
                     onClick={() => onOpenReservationModal(car)}
-                    disabled={totalCarStock === 0}
+                    disabled={totalCarStock === 0 || Boolean(car.isHidden)}
                     className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow ${
-                      totalCarStock > 0
+                      totalCarStock > 0 && !car.isHidden
                         ? 'bg-red-600 hover:bg-red-500 text-white shadow-red-600/20 cursor-pointer'
                         : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                     }`}
@@ -609,6 +697,55 @@ export const StockDashboard: React.FC<StockDashboardProps> = ({
           setSelectedPhotoCar(updatedCar);
         }}
       />
+
+      {/* Modal de Confirmation : Remise à zéro de tous les stocks de voitures */}
+      {isResetStockModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-red-800/80 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-red-950/80 border border-red-600/50 flex items-center justify-center text-red-400 shrink-0">
+                <RotateCcw className="w-6 h-6 animate-spin text-red-400" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white">Mettre tout le stock à zéro</h3>
+                <p className="text-xs text-red-300 font-medium">Réinitialisation des stocks par teinte</p>
+              </div>
+            </div>
+
+            <div className="bg-red-950/40 border border-red-900/60 rounded-xl p-4 text-xs text-slate-300 leading-relaxed space-y-2">
+              <p>
+                Êtes-vous sûr de vouloir mettre à <strong className="text-white">zéro (0 unité)</strong> le stock disponible et les unités réservées pour <strong className="text-white">l'ensemble des {cars.length} modèles</strong> de voitures ?
+              </p>
+              <p className="text-red-400 font-semibold">
+                ⚠️ Les modèles et leurs coloris seront conservés intacts au catalogue avec un stock de 0.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsResetStockModalOpen(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 transition-all cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsResetStockModalOpen(false);
+                  if (onResetAllStockToZero) {
+                    await onResetAllStockToZero();
+                  }
+                }}
+                className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-black text-xs rounded-xl shadow-lg hover:shadow-red-900/50 border border-red-500 transition-all cursor-pointer flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Confirmer mise à zéro (0 unité)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

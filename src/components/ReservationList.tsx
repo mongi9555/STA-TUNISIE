@@ -7,6 +7,17 @@ import { EditReservationModal } from './EditReservationModal';
 import { recoverMissingReservationsFromAudit } from '../services/reservationRecovery';
 import { importReservationsFromCsv, CsvImportResult } from '../services/csvReservationImporter';
 import { isReservationIncompleteOrDummy, isForbiddenClientName } from '../utils/clientValidation';
+import { DocumentUploadPopups } from './DocumentUploadPopups';
+import {
+  DocumentPopupState,
+  formatFileSize,
+  uploadDocumentWithProgress,
+} from '../utils/documentUpload';
+import {
+  canUserConfirmReservation,
+  isReservationInAliMokhtarPerimeter,
+  isReservationInBassemJerbiPerimeter,
+} from '../utils/reservationPermissions';
 import {
   Search,
   Filter,
@@ -37,6 +48,7 @@ import {
   ShieldCheck,
   UserCheck,
   ArrowLeft,
+  TrendingUp,
 } from 'lucide-react';
 
 interface ReservationListProps {
@@ -78,6 +90,9 @@ export const ReservationList: React.FC<ReservationListProps> = ({
   onSyncReservations,
   onImportReservations,
 }) => {
+  // Détection Direction des Ventes (Consultation dédiée et impression de bons)
+  const isDirectionVentes = currentCommercial.role === 'direction_ventes';
+
   // Détection du niveau de privilèges : seuls les administrateurs et super-administrateurs peuvent voir toutes les réservations
   const isAdminOrSuperAdmin =
     currentCommercial.role === 'admin' || currentCommercial.role === 'super_admin';
@@ -129,7 +144,9 @@ export const ReservationList: React.FC<ReservationListProps> = ({
   // State des filtres
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [scopeFilter, setScopeFilter] = useState<'all' | 'agency' | 'mine'>(isAdminOrSuperAdmin ? 'all' : 'mine');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'agency' | 'mine'>(
+    isAdminOrSuperAdmin || isDirectionVentes ? 'all' : 'mine'
+  );
   const [commercialFilter, setCommercialFilter] = useState<string>('all');
   const [carModelFilter, setCarModelFilter] = useState<string>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
@@ -137,10 +154,13 @@ export const ReservationList: React.FC<ReservationListProps> = ({
   const [dateStart, setDateStart] = useState<string>('');
   const [dateEnd, setDateEnd] = useState<string>('');
   const [quickDateFilter, setQuickDateFilter] = useState<string>('all');
+  const [directionVentesFilter, setDirectionVentesFilter] = useState<
+    'all' | 'ali_confirmed' | 'bassem_confirmed' | 'ali_pending' | 'bassem_pending' | 'ali_all' | 'bassem_all'
+  >('all');
 
   // Base complète des réservations selon la portée sélectionnée
   const accessibleReservations = useMemo(() => {
-    if (isAdminOrSuperAdmin || scopeFilter === 'all') {
+    if (isAdminOrSuperAdmin || isDirectionVentes || scopeFilter === 'all') {
       return reservations;
     }
     if (scopeFilter === 'agency') {
@@ -149,7 +169,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
     return reservations.filter((r) =>
       isSameCommercial(r.commercialId, r.commercialName, currentCommercial)
     );
-  }, [reservations, isAdminOrSuperAdmin, currentCommercial, scopeFilter]);
+  }, [reservations, isAdminOrSuperAdmin, isDirectionVentes, currentCommercial, scopeFilter]);
 
   const myReservationsCount = useMemo(() => {
     return reservations.filter((r) =>
@@ -165,6 +185,39 @@ export const ReservationList: React.FC<ReservationListProps> = ({
 
   const allReservationsCount = reservations.length;
 
+  // Compteurs Direction des Ventes (Ali Mokhtar & Bassem Jerbi)
+  const aliConfirmedCount = useMemo(() => {
+    return accessibleReservations.filter(
+      (r) => (r.status === 'Confirmée' || r.status === 'Livrée') && isReservationInAliMokhtarPerimeter(r)
+    ).length;
+  }, [accessibleReservations]);
+
+  const bassemConfirmedCount = useMemo(() => {
+    return accessibleReservations.filter(
+      (r) => (r.status === 'Confirmée' || r.status === 'Livrée') && isReservationInBassemJerbiPerimeter(r)
+    ).length;
+  }, [accessibleReservations]);
+
+  const aliPendingCount = useMemo(() => {
+    return accessibleReservations.filter(
+      (r) => r.status === 'En attente' && isReservationInAliMokhtarPerimeter(r)
+    ).length;
+  }, [accessibleReservations]);
+
+  const bassemPendingCount = useMemo(() => {
+    return accessibleReservations.filter(
+      (r) => r.status === 'En attente' && isReservationInBassemJerbiPerimeter(r)
+    ).length;
+  }, [accessibleReservations]);
+
+  const aliAllCount = useMemo(() => {
+    return accessibleReservations.filter((r) => isReservationInAliMokhtarPerimeter(r)).length;
+  }, [accessibleReservations]);
+
+  const bassemAllCount = useMemo(() => {
+    return accessibleReservations.filter((r) => isReservationInBassemJerbiPerimeter(r)).length;
+  }, [accessibleReservations]);
+
   // Compteur des réservations nécessitant une régularisation des coordonnées (mentions factices Chery Client ou CIN manquant)
   const incompleteReservationsCount = useMemo(() => {
     return accessibleReservations.filter((r) => isReservationIncompleteOrDummy(r).isIncomplete).length;
@@ -172,11 +225,11 @@ export const ReservationList: React.FC<ReservationListProps> = ({
 
   // Mise à jour automatique de la portée lorsque le conseiller connecté change
   useEffect(() => {
-    if (!isAdminOrSuperAdmin) {
+    if (!isAdminOrSuperAdmin && !isDirectionVentes) {
       setScopeFilter('mine');
       setCommercialFilter('all');
     }
-  }, [currentCommercial.id, currentCommercial.name, isAdminOrSuperAdmin]);
+  }, [currentCommercial.id, currentCommercial.name, isAdminOrSuperAdmin, isDirectionVentes]);
 
   // Distribution dynamique et exhaustive de toutes les dates réelles présentes dans la base de données
   const dateDistribution = useMemo(() => {
@@ -219,6 +272,8 @@ export const ReservationList: React.FC<ReservationListProps> = ({
   const [reservationToConfirm, setReservationToConfirm] = useState<Reservation | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
+  const [isDeleteAllModalOpen, setIsDeleteAllModalOpen] = useState<boolean>(false);
+  const [uploadPopupState, setUploadPopupState] = useState<DocumentPopupState | null>(null);
 
   // States pour l'importation de fichiers CSV
   const [csvImportResult, setCsvImportResult] = useState<CsvImportResult | null>(null);
@@ -406,6 +461,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
     setDateStart('');
     setDateEnd('');
     setQuickDateFilter('all');
+    setDirectionVentesFilter('all');
   };
 
   const defaultScope = isAdminOrSuperAdmin ? 'all' : 'mine';
@@ -419,7 +475,8 @@ export const ReservationList: React.FC<ReservationListProps> = ({
     agencyFilter !== 'all' ||
     dateStart !== '' ||
     dateEnd !== '' ||
-    quickDateFilter !== 'all';
+    quickDateFilter !== 'all' ||
+    directionVentesFilter !== 'all';
 
   // Filter and sort reservations: la dernière réservation modifiée ou créée en premier
   const filteredReservations = accessibleReservations
@@ -509,10 +566,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
         searchWords.every((word) => searchableText.includes(word));
 
       const matchesStatus =
-        statusFilter === 'all' ||
-        (statusFilter === 'incomplete'
-          ? isReservationIncompleteOrDummy(res).isIncomplete
-          : res.status === statusFilter);
+        statusFilter === 'all' || res.status === statusFilter;
       const matchesModel =
         carModelFilter === 'all' ||
         res.carName === carModelFilter ||
@@ -557,7 +611,34 @@ export const ReservationList: React.FC<ReservationListProps> = ({
         }
       }
 
-      return isOwner && matchesSearch && matchesStatus && matchesModel && matchesPayment && matchesAgency && matchesCommercial && matchesDate && matchesQuickDate;
+      // Filtre Direction des Ventes (Ali Mokhtar & Bassem Jerbi)
+      let matchesDirectionVentes = true;
+      if (directionVentesFilter === 'ali_confirmed') {
+        matchesDirectionVentes = (res.status === 'Confirmée' || res.status === 'Livrée') && isReservationInAliMokhtarPerimeter(res);
+      } else if (directionVentesFilter === 'bassem_confirmed') {
+        matchesDirectionVentes = (res.status === 'Confirmée' || res.status === 'Livrée') && isReservationInBassemJerbiPerimeter(res);
+      } else if (directionVentesFilter === 'ali_pending') {
+        matchesDirectionVentes = res.status === 'En attente' && isReservationInAliMokhtarPerimeter(res);
+      } else if (directionVentesFilter === 'bassem_pending') {
+        matchesDirectionVentes = res.status === 'En attente' && isReservationInBassemJerbiPerimeter(res);
+      } else if (directionVentesFilter === 'ali_all') {
+        matchesDirectionVentes = isReservationInAliMokhtarPerimeter(res);
+      } else if (directionVentesFilter === 'bassem_all') {
+        matchesDirectionVentes = isReservationInBassemJerbiPerimeter(res);
+      }
+
+      return (
+        isOwner &&
+        matchesSearch &&
+        matchesStatus &&
+        matchesModel &&
+        matchesPayment &&
+        matchesAgency &&
+        matchesCommercial &&
+        matchesDate &&
+        matchesQuickDate &&
+        matchesDirectionVentes
+      );
     })
     .sort((a, b) => {
       const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
@@ -700,46 +781,80 @@ export const ReservationList: React.FC<ReservationListProps> = ({
     }
   };
 
-  const handleQuickUploadBonCommande = (resId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleQuickUploadDocument = async (
+    resId: string,
+    category: UploadedDocument['category'],
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const files = e.target.files;
     if (!files || files.length === 0 || !onAddDocument) return;
 
-    const file = files[0];
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const rawDataUrl = reader.result as string;
-      const compressedDataUrl = file.type.startsWith('image/')
-        ? await compressImageDataUrl(rawDataUrl, 1200, 1200, 0.8)
-        : rawDataUrl;
-
-      let finalUrl = compressedDataUrl;
-      try {
-        const res = await fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileName: file.name, fileData: compressedDataUrl })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.url) finalUrl = data.url;
-        }
-      } catch (_) {}
-
-      const sizeFormatted = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-      const newDoc: UploadedDocument = {
-        id: 'doc-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-        name: file.name,
-        category: 'bon_commande',
-        fileType: file.type,
-        dataUrl: finalUrl,
-        sizeFormatted: sizeFormatted,
-        uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      };
-      onAddDocument(resId, newDoc);
-    };
-    reader.readAsDataURL(file);
+    const targetRes = reservations.find((r) => r.id === resId);
+    const clientType = targetRes?.client?.type || 'personne_physique';
+    const fileList = Array.from(files);
     e.target.value = '';
+
+    let workingDocs = [...(targetRes?.documents || [])];
+    const newlyUploaded: UploadedDocument[] = [];
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      setUploadPopupState({
+        phase: 'uploading',
+        currentIndex: i + 1,
+        totalCount: fileList.length,
+        currentFileName: file.name,
+        currentCategory: category,
+        currentFileSize: formatFileSize(file.size),
+        progress: 5,
+        stage: 'reading',
+        uploadedDocs: [...newlyUploaded],
+        clientType,
+        allDocuments: workingDocs,
+        contextLabel: `Liste — Dossier ${resId}`,
+      });
+
+      try {
+        const newDoc = await uploadDocumentWithProgress(file, category, (pct, stage) => {
+          setUploadPopupState((prev) =>
+            prev && prev.phase === 'uploading'
+              ? { ...prev, progress: pct, stage }
+              : prev
+          );
+        });
+
+        workingDocs = [...workingDocs, newDoc];
+        newlyUploaded.push(newDoc);
+        onAddDocument(resId, newDoc);
+
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      } catch (_) {
+        // Continuer avec les autres fichiers si erreur
+      }
+    }
+
+    if (newlyUploaded.length > 0) {
+      setUploadPopupState({
+        phase: 'completed',
+        currentIndex: fileList.length,
+        totalCount: fileList.length,
+        currentFileName: newlyUploaded[newlyUploaded.length - 1].name,
+        currentCategory: category,
+        currentFileSize: newlyUploaded[newlyUploaded.length - 1].sizeFormatted,
+        progress: 100,
+        stage: 'finalizing',
+        uploadedDocs: newlyUploaded,
+        clientType,
+        allDocuments: workingDocs,
+        contextLabel: `Liste — Dossier ${resId}`,
+      });
+    } else {
+      setUploadPopupState(null);
+    }
   };
+
+  const handleQuickUploadBonCommande = (resId: string, e: React.ChangeEvent<HTMLInputElement>) =>
+    handleQuickUploadDocument(resId, 'bon_commande', e);
 
   // Compute Leasing statistics sur les réservations accessibles
   const leasingEvals = accessibleReservations.map((r) => ({ reservation: r, eval: evaluateLeasingStatus(r) }));
@@ -959,12 +1074,21 @@ export const ReservationList: React.FC<ReservationListProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                {isAdminOrSuperAdmin
-                  ? "Liste des Bons de Réservation & Commandes (Toutes les agences)"
-                  : `Mes Bons de Réservation — ${currentCommercial.name}`}
+                {isDirectionVentes ? (
+                  <>
+                    <TrendingUp className="w-4 h-4 text-blue-400" />
+                    <span>Bons de Réservation — {currentCommercial.name} ({currentCommercial.title || 'Direction Ventes'})</span>
+                  </>
+                ) : isAdminOrSuperAdmin ? (
+                  "Liste des Bons de Réservation & Commandes (Toutes les agences)"
+                ) : (
+                  `Mes Bons de Réservation — ${currentCommercial.name}`
+                )}
               </h2>
               <p className="text-xs text-slate-400">
-                {isAdminOrSuperAdmin
+                {isDirectionVentes
+                  ? `${filteredReservations.length} sur ${reservations.length} réservation(s) • Vue Réseau Complet • Validation selon périmètre attribué`
+                  : isAdminOrSuperAdmin
                   ? `${filteredReservations.length} sur ${reservations.length} réservation(s) affichée(s) • Base centrale STA • Supervision Direction`
                   : `${filteredReservations.length} bon(s) de réservation attribué(s) à ${currentCommercial.name} (${currentCommercial.agency || 'Agence'})`}
               </p>
@@ -973,27 +1097,22 @@ export const ReservationList: React.FC<ReservationListProps> = ({
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          {/* Reconstruire tous les bons manquants Button */}
-          <button
-            onClick={handleRunRecovery}
-            disabled={isRecovering}
-            className="flex-1 sm:flex-none px-3.5 py-2.5 bg-blue-950/80 hover:bg-blue-800 text-blue-200 hover:text-white font-bold text-xs rounded-xl shadow border border-blue-700/60 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-            title="Analyser les journaux d'audit et reconstruire automatiquement tous les bons de réservation manquants"
+          {/* Indicateur de synchronisation automatique Firestore Cloud */}
+          <div
+            className="flex-1 sm:flex-none px-3 py-2 bg-emerald-950/40 text-emerald-300 font-semibold text-xs rounded-xl border border-emerald-700/50 flex items-center justify-center gap-1.5"
+            title="Synchronisation automatique active en continu avec Firebase Firestore (Plan BLAZE) et Turso Cloud"
           >
-            <RefreshCw className={`w-4 h-4 ${isRecovering ? 'animate-spin text-blue-300' : 'text-blue-400'}`} />
-            <span>{isRecovering ? 'Reconstruction...' : 'Reconstruire les bons manquants'}</span>
-          </button>
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span>Synchro Auto Active</span>
+          </div>
 
           {/* Bouton de suppression totale : STRICTEMENT réservé aux Administrateurs et Super-Administrateurs */}
-          {isAdminOrSuperAdmin && onDeleteAllReservations && reservations.length > 0 && (
+          {isAdminOrSuperAdmin && onDeleteAllReservations && (reservations.length > 0 || (trashReservations && trashReservations.length > 0)) && (
             <button
-              onClick={() => {
-                if (window.confirm('⚠️ Êtes-vous sûr de vouloir supprimer TOUTES les réservations de la base de données ? Cette action effacera définitivement l\'historique des réservations de test.')) {
-                  onDeleteAllReservations();
-                }
-              }}
+              type="button"
+              onClick={() => setIsDeleteAllModalOpen(true)}
               className="px-3 py-2.5 bg-red-950/80 hover:bg-red-700 text-red-300 hover:text-white font-bold text-xs rounded-xl shadow border border-red-800/80 hover:border-red-500 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-              title="Supprimer toutes les réservations du réseau (Admin uniquement)"
+              title="Supprimer définitivement toutes les réservations et vider la corbeille (Admin uniquement)"
             >
               <Trash2 className="w-4 h-4 text-red-400" />
               <span>Supprimer tout</span>
@@ -1011,22 +1130,26 @@ export const ReservationList: React.FC<ReservationListProps> = ({
             <span>Sauvegarde Base</span>
           </a>
 
-          {/* Importer en CSV Button */}
-          <input
-            type="file"
-            ref={fileInputRef}
-            accept=".csv,text/csv,application/vnd.ms-excel"
-            onChange={handleCsvFileChange}
-            className="hidden"
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="flex-1 sm:flex-none px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg hover:shadow-blue-900/40 border border-blue-500/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
-            title="Importer des bons de réservation depuis un fichier CSV ou Excel"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Importer en CSV</span>
-          </button>
+          {/* Importer en CSV Button (Masqué pour la Direction des Ventes en lecture seule) */}
+          {!isDirectionVentes && (
+            <>
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept=".csv,text/csv,application/vnd.ms-excel"
+                onChange={handleCsvFileChange}
+                className="hidden"
+              />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg hover:shadow-blue-900/40 border border-blue-500/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                title="Importer des bons de réservation depuis un fichier CSV ou Excel"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Importer en CSV</span>
+              </button>
+            </>
+          )}
 
           {/* Export Excel Button */}
           <button
@@ -1059,30 +1182,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
         </div>
       </div>
 
-      {/* Alerte dédiée : Bons à régulariser (mentions génériques Chery Client ou coordonnées incomplètes) */}
-      {incompleteReservationsCount > 0 && statusFilter !== 'incomplete' && (
-        <div className="p-3.5 bg-amber-950/50 border border-amber-600/70 rounded-xl text-xs text-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
-          <div className="flex items-center gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <div>
-              <p className="font-bold text-amber-300">
-                {incompleteReservationsCount} bon{incompleteReservationsCount > 1 ? 's' : ''} de réservation avec mention « Chery Client » ou coordonnées incomplètes
-              </p>
-              <p className="text-[11px] text-slate-300">
-                Conformité STA : Les coordonnées réelles du client (CIN 8 chiffres, Téléphone direct, Adresse) sont obligatoires.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('incomplete')}
-            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg text-xs transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer shadow"
-          >
-            <Filter className="w-3.5 h-3.5" />
-            <span>Afficher les {incompleteReservationsCount} bon{incompleteReservationsCount > 1 ? 's' : ''} à régulariser</span>
-          </button>
-        </div>
-      )}
+
 
       {/* Alerte si des filtres réduisent le nombre de bons affichés */}
       {filteredReservations.length < reservations.length && (
@@ -1193,7 +1293,12 @@ export const ReservationList: React.FC<ReservationListProps> = ({
           {/* Scope and Status Tabs */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Scope Selector: Accessible selon le rôle */}
-            {isAdminOrSuperAdmin ? (
+            {isDirectionVentes ? (
+              <div className="flex items-center gap-2 bg-blue-950/60 border border-blue-500/40 px-3.5 py-1.5 rounded-xl text-xs font-bold text-blue-300 shadow">
+                <TrendingUp className="w-3.5 h-3.5 text-blue-400" />
+                <span>Périmètre Ventes : {currentCommercial.title || 'Supervision'} ({allReservationsCount} bons autorisés)</span>
+              </div>
+            ) : isAdminOrSuperAdmin ? (
               <div className="flex bg-slate-950 p-1 border border-slate-800 rounded-xl text-xs font-medium shrink-0">
                 <button
                   onClick={() => setScopeFilter('all')}
@@ -1303,19 +1408,108 @@ export const ReservationList: React.FC<ReservationListProps> = ({
               >
                 Annulées ({accessibleReservations.filter((r) => r.status === 'Annulée').length})
               </button>
-              {incompleteReservationsCount > 0 && (
+
+            </div>
+
+            {/* Filtre Direction des Ventes : Ali Mokhtar & Bassem Jerbi (Bons Confirmés et En attente) */}
+            <div className="flex flex-wrap items-center gap-1 bg-slate-950 p-1 border border-emerald-500/40 rounded-xl text-xs font-medium shrink-0 shadow-sm">
+              <span className="px-2 text-[11px] font-extrabold text-emerald-400 flex items-center gap-1 uppercase tracking-wider shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Dir. Ventes :</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setDirectionVentesFilter(directionVentesFilter === 'ali_confirmed' ? 'all' : 'ali_confirmed')}
+                className={`px-2 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer font-bold ${
+                  directionVentesFilter === 'ali_confirmed'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950/60 ring-1 ring-emerald-300'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                }`}
+                title="Bons Confirmés — Périmètre Ali Mokhtar"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span>Confirmées Ali</span>
+                <span className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-bold border ${
+                  directionVentesFilter === 'ali_confirmed'
+                    ? 'bg-emerald-900 text-white border-emerald-300'
+                    : 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                }`}>
+                  {aliConfirmedCount}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDirectionVentesFilter(directionVentesFilter === 'ali_pending' ? 'all' : 'ali_pending')}
+                className={`px-2 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer font-bold ${
+                  directionVentesFilter === 'ali_pending'
+                    ? 'bg-amber-600 text-white shadow-md shadow-amber-950/60 ring-1 ring-amber-300'
+                    : 'text-amber-300 hover:text-white hover:bg-slate-900'
+                }`}
+                title="Bons En attente — Périmètre Ali Mokhtar"
+              >
+                <Clock className="w-3.5 h-3.5 text-amber-400" />
+                <span>En attente Ali</span>
+                <span className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-bold border ${
+                  directionVentesFilter === 'ali_pending'
+                    ? 'bg-amber-900 text-white border-amber-300'
+                    : 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                }`}>
+                  {aliPendingCount}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDirectionVentesFilter(directionVentesFilter === 'bassem_confirmed' ? 'all' : 'bassem_confirmed')}
+                className={`px-2 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer font-bold ${
+                  directionVentesFilter === 'bassem_confirmed'
+                    ? 'bg-blue-600 text-white shadow-md shadow-blue-950/60 ring-1 ring-blue-300'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                }`}
+                title="Bons Confirmés — Périmètre Bassem Jerbi"
+              >
+                <span className="w-2 h-2 rounded-full bg-blue-400"></span>
+                <span>Confirmées Bassem</span>
+                <span className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-bold border ${
+                  directionVentesFilter === 'bassem_confirmed'
+                    ? 'bg-blue-900 text-white border-blue-300'
+                    : 'bg-blue-950/80 text-blue-300 border-blue-500/40'
+                }`}>
+                  {bassemConfirmedCount}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDirectionVentesFilter(directionVentesFilter === 'bassem_pending' ? 'all' : 'bassem_pending')}
+                className={`px-2 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer font-bold ${
+                  directionVentesFilter === 'bassem_pending'
+                    ? 'bg-amber-600 text-white shadow-md shadow-amber-950/60 ring-1 ring-amber-300'
+                    : 'text-amber-300 hover:text-white hover:bg-slate-900'
+                }`}
+                title="Bons En attente — Périmètre Bassem Jerbi"
+              >
+                <Clock className="w-3.5 h-3.5 text-amber-400" />
+                <span>En attente Bassem</span>
+                <span className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-bold border ${
+                  directionVentesFilter === 'bassem_pending'
+                    ? 'bg-amber-900 text-white border-amber-300'
+                    : 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                }`}>
+                  {bassemPendingCount}
+                </span>
+              </button>
+
+              {directionVentesFilter !== 'all' && (
                 <button
                   type="button"
-                  onClick={() => setStatusFilter(statusFilter === 'incomplete' ? 'all' : 'incomplete')}
-                  className={`px-3 py-1 rounded-lg transition-colors flex items-center gap-1.5 font-bold cursor-pointer ${
-                    statusFilter === 'incomplete'
-                      ? 'bg-amber-600 text-white shadow'
-                      : 'text-amber-400 hover:text-amber-300 hover:bg-amber-950/40'
-                  }`}
-                  title="Afficher les réservations avec coordonnées incomplètes ou mention factice Chery Client"
+                  onClick={() => setDirectionVentesFilter('all')}
+                  className="px-1.5 py-0.5 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer text-xs font-bold"
+                  title="Réinitialiser le filtre Direction des Ventes"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>À régulariser ({incompleteReservationsCount})</span>
+                  ✕
                 </button>
               )}
             </div>
@@ -1467,7 +1661,30 @@ export const ReservationList: React.FC<ReservationListProps> = ({
 
         {/* Row 2: Advanced Dropdown Filters */}
         {showAdvancedFilters && (
-          <div className="pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 text-xs">
+          <div className="pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
+            {/* Filter Direction des Ventes */}
+            <div>
+              <label className="block text-[11px] font-semibold text-emerald-400 mb-1 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Direction des Ventes :</span>
+              </label>
+              <select
+                value={directionVentesFilter}
+                onChange={(e) => setDirectionVentesFilter(e.target.value as any)}
+                className={`w-full bg-slate-950 border rounded-xl px-2.5 py-1.5 text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer ${
+                  directionVentesFilter !== 'all' ? 'border-emerald-500 font-bold text-emerald-300' : 'border-slate-800'
+                }`}
+              >
+                <option value="all">Toutes les réservations (Sans filtre)</option>
+                <option value="ali_confirmed">🟢 Confirmées — Ali Mokhtar ({aliConfirmedCount})</option>
+                <option value="ali_pending">⏳ En attente — Ali Mokhtar ({aliPendingCount})</option>
+                <option value="bassem_confirmed">🔵 Confirmées — Bassem Jerbi ({bassemConfirmedCount})</option>
+                <option value="bassem_pending">⏳ En attente — Bassem Jerbi ({bassemPendingCount})</option>
+                <option value="ali_all">🏢 Tout le réseau Ali Mokhtar ({aliAllCount})</option>
+                <option value="bassem_all">👤 Tous les conseillers Bassem Jerbi ({bassemAllCount})</option>
+              </select>
+            </div>
+
             {/* Filter Modèle */}
             <div>
               <label className="block text-[11px] font-semibold text-slate-400 mb-1">Modèle Chery :</label>
@@ -1571,6 +1788,33 @@ export const ReservationList: React.FC<ReservationListProps> = ({
               <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>Tri automatique : <strong className="text-slate-200 font-semibold">Dernières réservations modifiées en premier</strong></span>
             </div>
+
+            {/* Active filter badge for Direction des Ventes */}
+            {directionVentesFilter !== 'all' && (
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-sm ${
+                directionVentesFilter.startsWith('ali')
+                  ? 'bg-emerald-950 border border-emerald-500 text-emerald-200'
+                  : 'bg-blue-950 border border-blue-500 text-blue-200'
+              }`}>
+                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                <span>
+                  {directionVentesFilter === 'ali_confirmed' && 'Confirmées — Ali Mokhtar (Réseau)'}
+                  {directionVentesFilter === 'ali_pending' && 'En attente — Ali Mokhtar (Réseau)'}
+                  {directionVentesFilter === 'bassem_confirmed' && 'Confirmées — Bassem Jerbi (Conseillers)'}
+                  {directionVentesFilter === 'bassem_pending' && 'En attente — Bassem Jerbi (Conseillers)'}
+                  {directionVentesFilter === 'ali_all' && 'Périmètre Global — Ali Mokhtar'}
+                  {directionVentesFilter === 'bassem_all' && 'Périmètre Global — Bassem Jerbi'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDirectionVentesFilter('all')}
+                  className="hover:text-white ml-0.5 font-bold cursor-pointer"
+                  title="Supprimer ce filtre"
+                >
+                  ✕
+                </button>
+              </span>
+            )}
 
             {/* Active filter badge for commercial agent */}
             {commercialFilter !== 'all' && (
@@ -1697,32 +1941,68 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                   <div className="flex items-center gap-2.5 w-full sm:w-auto justify-between sm:justify-end">
                     {getStatusBadge(res.status)}
 
-                    {/* Si la réservation est en attente : Bouton de Confirmation à la place de la liste déroulante */}
-                    {res.status === 'En attente' ? (
-                      <button
-                        type="button"
-                        onClick={() => setReservationToConfirm(res)}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md hover:shadow-emerald-900/40 border border-emerald-500/40 flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
-                        title="Confirmer cette réservation"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Confirmer</span>
-                      </button>
-                    ) : isAdminOrSuperAdmin ? (
-                      /* Administrateurs uniquement : possibilité de marquer comme Livrée ou Annulée une fois confirmée */
-                      <div className="relative">
-                        <select
-                          value={res.status}
-                          onChange={(e) => onUpdateStatus(res.id, e.target.value as any)}
-                          title="Gestion statut (Administration STA)"
-                          className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-300 font-medium focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer"
-                        >
-                          <option value="Confirmée">Confirmée</option>
-                          <option value="Livrée">Livrée</option>
-                          <option value="Annulée">Annulée</option>
-                        </select>
-                      </div>
-                    ) : null}
+                    {/* Gestion de la vérification et confirmation selon les droits (Admin & Direction Ventes selon périmètre) */}
+                    {(() => {
+                      const canConfirm = canUserConfirmReservation(currentCommercial, res);
+
+                      if (res.status === 'En attente') {
+                        if (canConfirm) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setReservationToConfirm(res)}
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md hover:shadow-emerald-900/40 border border-emerald-500/40 flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+                              title="Vérifier le dossier client, les pièces jointes et confirmer la réservation"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Vérifier & Confirmer</span>
+                            </button>
+                          );
+                        }
+
+                        if (isDirectionVentes) {
+                          return (
+                            <div
+                              className="px-2.5 py-1.5 bg-slate-900/90 border border-slate-700/80 text-slate-400 text-xs font-medium rounded-xl flex items-center gap-1.5 shrink-0"
+                              title="Consultation seule : la confirmation de ce bon est réservée à l'administrateur ou au responsable du périmètre attribué"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Lecture seule (Hors périmètre)</span>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            className="px-2.5 py-1.5 bg-amber-950/50 border border-amber-500/40 text-amber-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 shrink-0"
+                            title="Les commerciaux n'ont pas l'accès de confirmer les bons de réservation. Seuls les administrateurs et responsables autorisés valident après contrôle du dossier."
+                          >
+                            <Lock className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Validation Admin requise</span>
+                          </div>
+                        );
+                      }
+
+                      if (isAdminOrSuperAdmin || canConfirm) {
+                        return (
+                          <div className="relative">
+                            <select
+                              value={res.status}
+                              onChange={(e) => onUpdateStatus(res.id, e.target.value as any)}
+                              title="Gestion du statut (Administrateur ou Responsable habilité)"
+                              className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-300 font-medium focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer"
+                            >
+                              <option value="En attente">En attente</option>
+                              <option value="Confirmée">Confirmée</option>
+                              <option value="Livrée">Livrée</option>
+                              <option value="Annulée">Annulée</option>
+                            </select>
+                          </div>
+                        );
+                      }
+
+                      return null;
+                    })()}
                   </div>
                 </div>
 
@@ -1773,19 +2053,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                         </span>
                       </div>
 
-                      {(() => {
-                        const check = isReservationIncompleteOrDummy(res);
-                        if (!check.isIncomplete) return null;
-                        return (
-                          <span
-                            className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1"
-                            title={check.reasons.join(' • ')}
-                          >
-                            <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-                            <span>À régulariser</span>
-                          </span>
-                        );
-                      })()}
+
                     </div>
 
                     {!isSociete && physique ? (
@@ -1843,24 +2111,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                       </div>
                     ) : null}
 
-                    {/* Notification explicite si le bon nécessite régularisation */}
-                    {(() => {
-                      const check = isReservationIncompleteOrDummy(res);
-                      if (!check.isIncomplete) return null;
-                      return (
-                        <div className="pt-1.5 mt-1 border-t border-slate-800/80">
-                          <button
-                            type="button"
-                            onClick={() => setEditingReservation(res)}
-                            className="w-full px-2.5 py-1.5 bg-amber-600/90 hover:bg-amber-500 text-white rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow transition-all"
-                            title="Renseigner les coordonnées nécessaires du client"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>Régulariser coordonnées</span>
-                          </button>
-                        </div>
-                      );
-                    })()}
+
                   </div>
 
                   {/* Column 2: Car & Color Chosen */}
@@ -1994,13 +2245,13 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                       </div>
                     </div>
 
-                    {/* Attached docs count badge */}
-                    {res.documents && res.documents.length > 0 && (
+                    {/* Attached docs count & quick add */}
+                    {((res.documents && res.documents.length > 0) || (onAddDocument && !isDirectionVentes && !isEditRestricted)) && (
                       <div className="flex items-center gap-2 overflow-x-auto pt-1">
                         <span className="text-[10px] text-slate-400 font-semibold shrink-0">
-                          Pièces ({res.documents.length}) :
+                          Pièces ({res.documents?.length || 0}) :
                         </span>
-                        {res.documents.map((doc) => (
+                        {res.documents?.map((doc) => (
                           <button
                             key={doc.id}
                             onClick={() => onViewDocument(doc)}
@@ -2011,6 +2262,22 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                             <span className="truncate">{doc.name}</span>
                           </button>
                         ))}
+                        {onAddDocument && !isDirectionVentes && !isEditRestricted && (
+                          <label
+                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-red-500/60 rounded-md text-[10px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+                            title="Ajouter rapidement un ou plusieurs documents justificatifs"
+                          >
+                            <Upload className="w-3 h-3 text-red-400 shrink-0" />
+                            <span>Ajouter pièce</span>
+                            <input
+                              type="file"
+                              multiple
+                              accept="image/*,application/pdf"
+                              className="hidden"
+                              onChange={(e) => handleQuickUploadDocument(res.id, 'autre', e)}
+                            />
+                          </label>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2023,7 +2290,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                   </span>
 
                   <div className="flex items-center gap-2">
-                    {onDeleteReservation && (
+                    {!isDirectionVentes && onDeleteReservation && (
                       <button
                         onClick={() => {
                           if (window.confirm(`Voulez-vous supprimer et déplacer le bon de réservation N° ${res.id} (${res.carName}) vers la corbeille ?`)) {
@@ -2038,7 +2305,7 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                       </button>
                     )}
 
-                    {onEditReservation && (
+                    {!isDirectionVentes && onEditReservation && (
                       <button
                         onClick={() => setEditingReservation(res)}
                         className={`px-3.5 py-2 border rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm ${
@@ -2120,46 +2387,206 @@ export const ReservationList: React.FC<ReservationListProps> = ({
           currentCommercial={currentCommercial}
         />
       )}
-      {/* Modal de Confirmation de Réservation */}
+      {/* Modal de Validation et Confirmation Administrative de Réservation (STA) */}
       {reservationToConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 text-center">
-            <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400">
-              <CheckCircle2 className="w-8 h-8" />
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="text-base font-bold text-white">
-                Confirmation de la réservation
-              </h3>
-              <p className="text-xs text-slate-400 font-mono">
-                Bon N° <span className="text-red-400 font-bold">{reservationToConfirm.id}</span>
-                {' • '}
-                <span className="text-slate-200 font-medium">{reservationToConfirm.carName}</span>
-              </p>
-            </div>
-
-            <div className="p-4 bg-slate-950/80 border border-slate-800 rounded-xl text-center space-y-2">
-              <p className="text-slate-200 text-sm leading-relaxed font-medium">
-                Êtes-vous sûr de vouloir confirmer cette réservation ? Si vous confirmez, vous ne pourrez plus modifier ce bon de réservation.
-              </p>
-              <div className="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between">
-                <span>Client :</span>
-                <strong className="text-slate-200">
-                  {reservationToConfirm.client.type === 'societe'
-                    ? reservationToConfirm.client.societe?.raisonSociale
-                    : `${reservationToConfirm.client.personnePhysique?.nom || ''} ${reservationToConfirm.client.personnePhysique?.prenom || ''}`}
-                </strong>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-8">
+            {/* Header */}
+            <div className="flex items-start justify-between border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                    Validation & Confirmation Administrative (STA)
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Contrôle obligatoire des informations client et pièces jointes • Bon N° <span className="text-red-400 font-mono font-bold">{reservationToConfirm.id}</span>
+                  </p>
+                </div>
               </div>
-            </div>
-
-            <div className="flex items-center justify-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => setReservationToConfirm(null)}
-                className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 transition-all cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Fermer"
               >
-                Non
+                ✕
+              </button>
+            </div>
+
+            {/* Content Body: Verification Checklist */}
+            <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
+              {/* Checklist 1: Informations Client */}
+              {(() => {
+                const client = reservationToConfirm.client;
+                const isSocieteClient = client.type === 'societe';
+                const physique = client.personnePhysique;
+                const societe = client.societe;
+                const check = isReservationIncompleteOrDummy(reservationToConfirm);
+
+                return (
+                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
+                        {isSocieteClient ? <Building className="w-4 h-4 text-amber-400" /> : <User className="w-4 h-4 text-blue-400" />}
+                        <span>1. Coordonnées Client ({isSocieteClient ? 'Société' : 'Particulier'})</span>
+                      </div>
+                      {check.isIncomplete ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3 text-amber-400" />
+                          <span>À vérifier</span>
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                          <span>Conforme</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-300">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">Nom / Raison Sociale :</span>
+                        <strong className="text-white text-sm">
+                          {isSocieteClient ? societe?.raisonSociale : `${physique?.nom || ''} ${physique?.prenom || ''}`}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                          {isSocieteClient ? 'Matricule Fiscale :' : 'N° CIN :'}
+                        </span>
+                        <strong className="font-mono text-red-400">
+                          {isSocieteClient ? (societe?.matriculeFiscale || 'Non renseignée') : (physique?.cin || 'Non renseigné')}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">Téléphone :</span>
+                        <span className="text-slate-200">
+                          {isSocieteClient ? (societe?.telephone || 'Non renseigné') : (physique?.telephone || 'Non renseigné')}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">Adresse & Ville :</span>
+                        <span className="text-slate-200">
+                          {isSocieteClient
+                            ? `${societe?.adresse || ''} (${societe?.ville || 'Tunis'})`
+                            : `${physique?.adresse || ''} (${physique?.ville || 'Tunis'})`}
+                        </span>
+                      </div>
+                    </div>
+
+                    {check.isIncomplete && (
+                      <div className="p-2.5 bg-amber-950/40 border border-amber-700/60 rounded-lg text-[11px] text-amber-300 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <span>Avertissement : {check.reasons.join(' • ')}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Checklist 2: Pièces Jointes & Justificatifs */}
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
+                    <FileText className="w-4 h-4 text-emerald-400" />
+                    <span>2. Pièces Jointes & Justificatifs ({reservationToConfirm.documents?.length || 0})</span>
+                  </div>
+                  {reservationToConfirm.documents && reservationToConfirm.documents.length > 0 ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                      <span>{reservationToConfirm.documents.length} pièce(s) fournie(s)</span>
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 text-red-400" />
+                      <span>Aucune pièce jointe</span>
+                    </span>
+                  )}
+                </div>
+
+                {reservationToConfirm.documents && reservationToConfirm.documents.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {reservationToConfirm.documents.map((doc, idx) => (
+                      <div
+                        key={doc.id || idx}
+                        className="p-2 bg-slate-900 border border-slate-800 rounded-lg flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-white truncate text-xs">{doc.name}</p>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {doc.category.toUpperCase().replace(/_/g, ' ')} • {doc.sizeFormatted}
+                          </span>
+                        </div>
+                        {onViewDocument && (
+                          <button
+                            type="button"
+                            onClick={() => onViewDocument(doc)}
+                            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition-colors cursor-pointer shrink-0"
+                            title="Visualiser la pièce"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 bg-red-950/40 border border-red-500/40 rounded-lg text-xs text-red-300 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                    <span>
+                      Aucune pièce jointe n'est attachée à ce dossier. Veuillez vérifier auprès du commercial ({reservationToConfirm.commercialName}) avant confirmation.
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Checklist 3: Véhicule & Déduction de Stock */}
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2.5 text-xs text-slate-300">
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                  <div className="flex items-center gap-2 font-bold uppercase tracking-wider text-slate-300">
+                    <Car className="w-4 h-4 text-red-400" />
+                    <span>3. Véhicule & Financement</span>
+                  </div>
+                  <span className="font-mono text-emerald-400 font-bold">
+                    {reservationToConfirm.priceTND.toLocaleString()} TND TTC
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div>
+                    <span className="text-white font-bold text-sm block">{reservationToConfirm.carName}</span>
+                    <span className="text-slate-400">
+                      Teinte : <strong className="text-slate-200">{reservationToConfirm.colorChosen?.name}</strong> • Quantité : <strong className="text-red-400 font-mono font-bold">1 unité</strong>
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-slate-400 block text-[11px]">Règlement : <strong>{reservationToConfirm.paymentMethod}</strong></span>
+                    <span className="text-amber-400 font-mono font-bold">
+                      Acompte : {reservationToConfirm.depositPaidTND.toLocaleString()} TND
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-2.5 bg-emerald-950/30 border border-emerald-500/30 rounded-lg text-[11px] text-emerald-300 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    La confirmation administrative déduira immédiatement le véhicule du stock disponible en concession et débloquera le bon officiel pour impression.
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setReservationToConfirm(null)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl border border-slate-700 transition-all cursor-pointer"
+              >
+                Annuler
               </button>
               <button
                 type="button"
@@ -2167,10 +2594,10 @@ export const ReservationList: React.FC<ReservationListProps> = ({
                   onUpdateStatus(reservationToConfirm.id, 'Confirmée');
                   setReservationToConfirm(null);
                 }}
-                className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-lg hover:shadow-emerald-900/40 border border-emerald-500/40 transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs rounded-xl shadow-lg hover:shadow-emerald-900/40 border border-emerald-500/40 transition-all cursor-pointer flex items-center gap-2"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Oui</span>
+                <span>Valider & Confirmer la Réservation (STA)</span>
               </button>
             </div>
           </div>
@@ -2321,6 +2748,60 @@ export const ReservationList: React.FC<ReservationListProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal de Confirmation : Suppression Totale de Toutes les Réservations */}
+      {isDeleteAllModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-red-800/80 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-red-950/80 border border-red-600/50 flex items-center justify-center text-red-400 shrink-0">
+                <Trash2 className="w-6 h-6 animate-pulse" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white">Supprimer tout définitivement</h3>
+                <p className="text-xs text-red-300 font-medium">Action irréversible sur la base de données</p>
+              </div>
+            </div>
+
+            <div className="bg-red-950/40 border border-red-900/60 rounded-xl p-4 text-xs text-slate-300 leading-relaxed space-y-2">
+              <p>
+                Êtes-vous sûr de vouloir supprimer <strong className="text-white">TOUTES les réservations</strong> ({reservations.length} active(s)) ainsi que le contenu de la corbeille ({trashReservations?.length || 0} archivée(s)) ?
+              </p>
+              <p className="text-red-400 font-semibold">
+                ⚠️ Tous les bons de commande seront effacés définitivement du serveur et de Firestore Cloud.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsDeleteAllModalOpen(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 transition-all cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsDeleteAllModalOpen(false);
+                  if (onDeleteAllReservations) {
+                    await onDeleteAllReservations();
+                  }
+                }}
+                className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-black text-xs rounded-xl shadow-lg hover:shadow-red-900/50 border border-red-500 transition-all cursor-pointer flex items-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Oui, tout supprimer définitivement</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <DocumentUploadPopups
+        state={uploadPopupState}
+        onClose={() => setUploadPopupState(null)}
+      />
     </div>
   );
 };

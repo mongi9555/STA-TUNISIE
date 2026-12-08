@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { CommercialUser, UserRole, SiteSettings } from '../types';
-import { INITIAL_COMMERCIALS } from '../data/cheryData';
+import { INITIAL_COMMERCIALS, getDeletedCommercialIds } from '../data/cheryData';
 import {
   Lock,
   User,
@@ -16,6 +16,7 @@ import {
   KeyRound,
   Building,
   UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import cheryLogo from '../assets/images/chery_logo_emblem_1785417732982.jpg';
 import cheryHeadquarters from '../assets/images/chery_headquarters_1785419893098.jpg';
@@ -39,12 +40,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Loaded users list with fallback
+  // Loaded users list with smart merge ensuring Direction Ventes and core users are always present
   const allUsers = useMemo(() => {
-    if (users && users.length > 0) {
-      return users;
+    const deletedIds = getDeletedCommercialIds();
+    const map = new Map<string, CommercialUser>();
+    // 1. Initialiser avec les collaborateurs non supprimés du système officiel STA (inclut Direction Ventes)
+    INITIAL_COMMERCIALS.forEach((u) => {
+      if (u && u.id && !deletedIds.has(u.id)) map.set(u.id, u);
+    });
+    // 2. Fusionner les utilisateurs reçus en props (Firestore / Base locale)
+    if (Array.isArray(users) && users.length > 0) {
+      users.forEach((u) => {
+        if (u && u.id && !deletedIds.has(u.id)) {
+          const existing = map.get(u.id);
+          map.set(u.id, { ...existing, ...u });
+        }
+      });
     }
-    return INITIAL_COMMERCIALS;
+    // 3. Garantir que Ali Mokhtar et Bassem Jerbi possèdent impérativement le rôle direction_ventes et leur mot de passe
+    return Array.from(map.values()).map((u) => {
+      const nameNorm = (u.name || '').toLowerCase().trim();
+      if (u.id === 'user-1793626212706' || nameNorm.includes('ali mokhtar') || (nameNorm.includes('ali') && nameNorm.includes('mokhtar'))) {
+        return {
+          ...u,
+          role: 'direction_ventes' as UserRole,
+          title: u.title || 'Responsable réseau',
+          password: u.password || '123',
+        };
+      }
+      if (u.id === 'user-1793711854935' || nameNorm.includes('bassem jerbi') || (nameNorm.includes('bassem') && nameNorm.includes('jerbi'))) {
+        return {
+          ...u,
+          role: 'direction_ventes' as UserRole,
+          title: u.title || 'Responsable Commercial',
+          password: u.password || '123',
+        };
+      }
+      return u;
+    }).filter((u) => !deletedIds.has(u.id));
   }, [users]);
 
   // Selected user object if quick select is active
@@ -169,7 +202,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
     <div className="min-h-screen bg-slate-950 flex flex-col justify-between p-4 sm:p-8 relative overflow-hidden font-sans selection:bg-red-500 selection:text-white">
       {/* Background Media */}
       <BackgroundMediaRender
-        type={siteSettings?.homeBackgroundType || 'video'}
+        type={siteSettings?.homeBackgroundType || 'image'}
         imageUrl={siteSettings?.homeBackgroundImageUrl}
         videoUrl={siteSettings?.homeBackgroundVideoUrl || 'https://youtu.be/DdNliUon_Cs'}
         overlayOpacity={siteSettings?.homeBackgroundOverlayOpacity ?? 0.65}
@@ -225,18 +258,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
               </p>
             </div>
 
-            {/* 3 Main Choice Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-4 text-left">
+            {/* 4 Main Choice Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 text-left">
               {/* Option 1: Super Admin */}
               <button
                 type="button"
                 onClick={() => handleSelectRole('super_admin')}
-                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-purple-500/80 rounded-3xl p-6 transition-all duration-300 shadow-2xl hover:shadow-purple-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-5"
+                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-purple-500/80 rounded-3xl p-5 transition-all duration-300 shadow-2xl hover:shadow-purple-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-4"
               >
-                <div className="space-y-4">
+                <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="p-3 bg-purple-500/15 border border-purple-500/40 text-purple-400 rounded-2xl group-hover:scale-110 transition-transform">
-                      <Cpu className="w-7 h-7" />
+                    <div className="p-2.5 bg-purple-500/15 border border-purple-500/40 text-purple-400 rounded-2xl group-hover:scale-110 transition-transform">
+                      <Cpu className="w-6 h-6" />
                     </div>
                     <span className="text-[10px] font-mono font-bold text-purple-300 bg-purple-950/80 border border-purple-500/40 px-2.5 py-1 rounded-full uppercase tracking-wider">
                       SUPER ADMIN (DSI)
@@ -244,7 +277,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                   </div>
 
                   <div>
-                    <h2 className="text-xl font-black text-white group-hover:text-purple-300 transition-colors">
+                    <h2 className="text-lg font-black text-white group-hover:text-purple-300 transition-colors">
                       Direction Informatique
                     </h2>
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
@@ -252,7 +285,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                     </p>
                   </div>
 
-                  <ul className="space-y-2 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
+                  <ul className="space-y-1.5 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
                     <li className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-purple-400 shrink-0" />
                       <span>Contrôle & sécurité système global</span>
@@ -266,7 +299,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
 
                 <div className="pt-2 flex items-center justify-between text-purple-400 font-bold text-xs group-hover:translate-x-1 transition-transform">
                   <span>Connexion DSI</span>
-                  <ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="w-4 h-4" />
                 </div>
               </button>
 
@@ -274,12 +307,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
               <button
                 type="button"
                 onClick={() => handleSelectRole('admin')}
-                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/80 rounded-3xl p-6 transition-all duration-300 shadow-2xl hover:shadow-amber-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-5"
+                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/80 rounded-3xl p-5 transition-all duration-300 shadow-2xl hover:shadow-amber-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-4"
               >
-                <div className="space-y-4">
+                <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="p-3 bg-amber-500/15 border border-amber-500/40 text-amber-400 rounded-2xl group-hover:scale-110 transition-transform">
-                      <ShieldCheck className="w-7 h-7" />
+                    <div className="p-2.5 bg-amber-500/15 border border-amber-500/40 text-amber-400 rounded-2xl group-hover:scale-110 transition-transform">
+                      <ShieldCheck className="w-6 h-6" />
                     </div>
                     <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-950/80 border border-amber-500/40 px-2.5 py-1 rounded-full uppercase tracking-wider">
                       DIRECTION / ADMIN
@@ -287,7 +320,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                   </div>
 
                   <div>
-                    <h2 className="text-xl font-black text-white group-hover:text-amber-300 transition-colors">
+                    <h2 className="text-lg font-black text-white group-hover:text-amber-300 transition-colors">
                       Espace Administrateur
                     </h2>
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
@@ -295,7 +328,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                     </p>
                   </div>
 
-                  <ul className="space-y-2 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
+                  <ul className="space-y-1.5 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
                     <li className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
                       <span>Gestion des stocks & attributions</span>
@@ -309,20 +342,63 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
 
                 <div className="pt-2 flex items-center justify-between text-amber-400 font-bold text-xs group-hover:translate-x-1 transition-transform">
                   <span>Connexion Administration</span>
-                  <ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="w-4 h-4" />
                 </div>
               </button>
 
-              {/* Option 3: Commercial */}
+              {/* Option 3: Direction des Ventes */}
+              <button
+                type="button"
+                onClick={() => handleSelectRole('direction_ventes')}
+                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-blue-500/80 rounded-3xl p-5 transition-all duration-300 shadow-2xl hover:shadow-blue-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-4"
+              >
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="p-2.5 bg-blue-500/15 border border-blue-500/40 text-blue-400 rounded-2xl group-hover:scale-110 transition-transform">
+                      <TrendingUp className="w-6 h-6" />
+                    </div>
+                    <span className="text-[10px] font-mono font-bold text-blue-300 bg-blue-950/80 border border-blue-500/40 px-2.5 py-1 rounded-full uppercase tracking-wider">
+                      DIRECTION VENTES
+                    </span>
+                  </div>
+
+                  <div>
+                    <h2 className="text-lg font-black text-white group-hover:text-blue-300 transition-colors">
+                      Direction Ventes
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                      Supervision : <strong>Ali Mokhtar</strong> & <strong>Bassem Jerbi</strong>.
+                    </p>
+                  </div>
+
+                  <ul className="space-y-1.5 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0" />
+                      <span>Lecture seule bons de réservations</span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0" />
+                      <span>Suivi réseau & équipes agréées</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="pt-2 flex items-center justify-between text-blue-400 font-bold text-xs group-hover:translate-x-1 transition-transform">
+                  <span>Connexion Direction Ventes</span>
+                  <ChevronRight className="w-4 h-4" />
+                </div>
+              </button>
+
+              {/* Option 4: Commercial */}
               <button
                 type="button"
                 onClick={() => handleSelectRole('commercial')}
-                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-red-500/80 rounded-3xl p-6 transition-all duration-300 shadow-2xl hover:shadow-red-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-5"
+                className="group relative bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-red-500/80 rounded-3xl p-5 transition-all duration-300 shadow-2xl hover:shadow-red-500/20 hover:-translate-y-1 cursor-pointer backdrop-blur-md flex flex-col justify-between space-y-4"
               >
-                <div className="space-y-4">
+                <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="p-3 bg-red-600/15 border border-red-500/40 text-red-500 rounded-2xl group-hover:scale-110 transition-transform">
-                      <Briefcase className="w-7 h-7" />
+                    <div className="p-2.5 bg-red-600/15 border border-red-500/40 text-red-500 rounded-2xl group-hover:scale-110 transition-transform">
+                      <Briefcase className="w-6 h-6" />
                     </div>
                     <span className="text-[10px] font-mono font-bold text-red-400 bg-red-950/80 border border-red-500/40 px-2.5 py-1 rounded-full uppercase tracking-wider">
                       CONSEILLERS VENTE
@@ -330,7 +406,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                   </div>
 
                   <div>
-                    <h2 className="text-xl font-black text-white group-hover:text-red-400 transition-colors">
+                    <h2 className="text-lg font-black text-white group-hover:text-red-400 transition-colors">
                       Espace Commercial
                     </h2>
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
@@ -338,7 +414,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                     </p>
                   </div>
 
-                  <ul className="space-y-2 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
+                  <ul className="space-y-1.5 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
                     <li className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-red-400 shrink-0" />
                       <span>Réservations de véhicules & dossiers</span>
@@ -352,7 +428,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
 
                 <div className="pt-2 flex items-center justify-between text-red-400 font-bold text-xs group-hover:translate-x-1 transition-transform">
                   <span>Connexion Conseillers Vente</span>
-                  <ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="w-4 h-4" />
                 </div>
               </button>
             </div>
@@ -390,10 +466,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
                       ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
                       : selectedRoleChoice === 'admin'
                       ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                      : selectedRoleChoice === 'direction_ventes'
+                      ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
                       : 'bg-red-500/10 text-red-400 border-red-500/30'
                   }`}
                 >
-                  {selectedRoleChoice === 'super_admin' ? 'SUPER ADMIN' : selectedRoleChoice === 'admin' ? 'ADMIN' : 'COMMERCIAL'}
+                  {selectedRoleChoice === 'super_admin'
+                    ? 'SUPER ADMIN'
+                    : selectedRoleChoice === 'admin'
+                    ? 'ADMIN'
+                    : selectedRoleChoice === 'direction_ventes'
+                    ? 'DIRECTION VENTES'
+                    : 'COMMERCIAL'}
                 </span>
               </div>
 
@@ -516,7 +600,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLogin, siteSe
               <div className="pt-3 border-t border-slate-800 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <p className="text-[11px] font-bold text-slate-400">
-                    Annuaire des collaborateurs ({selectedRoleChoice}) :
+                    Annuaire des collaborateurs ({selectedRoleChoice === 'direction_ventes' ? 'Direction des Ventes' : selectedRoleChoice}) :
                   </p>
                   <span className="text-[10px] text-slate-500">Sélection rapide</span>
                 </div>

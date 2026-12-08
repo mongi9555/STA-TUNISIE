@@ -14,6 +14,7 @@ import {
   AdministrativeDocument,
   AuditLogEntry,
   DeletedReservationItem,
+  UserRole,
 } from '../types';
 
 export const CHERY_MODELS_DATA = [
@@ -264,6 +265,77 @@ export const INITIAL_COMMERCIALS: CommercialUser[] = [
       canEditPrices: true,
       canManageStock: true,
       canAccessAdminPanel: true,
+      canPrintVouchers: true,
+      canExportReports: true,
+    }
+  },
+  {
+    id: 'user-1793626212706',
+    name: 'Ali Mokhtar',
+    email: 'ali.mokhtar@chery-tunisie.tn',
+    password: '123',
+    role: 'direction_ventes',
+    title: 'Responsable réseau',
+    phone: '+216 71 800 904',
+    agency: 'STA Direction des Ventes - Réseau',
+    avatar: '',
+    allowedAgencies: [
+      'Goodi chery nabeul',
+      'Goddi chery nabeul',
+      'tagourti chery sousse',
+      'S2A chery Gabes',
+      'LCA chery Djerba',
+      'Districars Sfax',
+      'K2EM Chery Charguia 1'
+    ],
+    permissions: {
+      canCreateReservation: false,
+      canCancelReservation: false,
+      canEditValidatedReservations: false,
+      canEditPrices: false,
+      canManageStock: false,
+      canAccessAdminPanel: false,
+      canPrintVouchers: true,
+      canExportReports: true,
+    }
+  },
+  {
+    id: 'user-1793711854935',
+    name: 'Bassem Jerbi',
+    email: 'bassem.jerbi@chery-tunisie.tn',
+    password: '123',
+    role: 'direction_ventes',
+    title: 'Responsable Commercial',
+    phone: '+216 71 800 905',
+    agency: 'STA Direction des Ventes - Commercial',
+    avatar: '',
+    allowedSalespersons: [
+      'Hanen Chaari',
+      'Hanen Gharbi',
+      'Marwa Frikha',
+      'Moez ben naser',
+      'ines chaari',
+      'Nader Chtourou',
+      'Racha Jebiniani',
+      'Racha Jebeniani'
+    ],
+    allowedAgencies: [
+      'Hanen Chaari',
+      'Hanen Gharbi',
+      'Marwa Frikha',
+      'Moez ben naser',
+      'ines chaari',
+      'Nader Chtourou',
+      'Racha Jebiniani',
+      'Racha Jebeniani'
+    ],
+    permissions: {
+      canCreateReservation: false,
+      canCancelReservation: false,
+      canEditValidatedReservations: false,
+      canEditPrices: false,
+      canManageStock: false,
+      canAccessAdminPanel: false,
       canPrintVouchers: true,
       canExportReports: true,
     }
@@ -690,9 +762,36 @@ export { INITIAL_RESERVATIONS };
 // AUCUN recours à localStorage pour les données lourdes (fini le quota 5MB)
 // =========================================================================
 
+export const SESSION_USER_KEY = 'chery_auth_session_user';
+
+export function getStoredActiveUser(): CommercialUser | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SESSION_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.id && parsed.name) {
+      return parsed as CommercialUser;
+    }
+  } catch (_) {}
+  return null;
+}
+
+export function saveStoredActiveUser(user: CommercialUser | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!user) {
+      localStorage.removeItem(SESSION_USER_KEY);
+    } else {
+      localStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
+    }
+  } catch (_) {}
+}
+
 /**
  * Nettoie et purge définitivement tout reliquat de cache localStorage des versions antérieures
- * afin de libérer l'espace du navigateur et éviter les blocages de QuotaExceededError.
+ * afin de libérer l'espace du navigateur et éviter les blocages de QuotaExceededError,
+ * tout en conservant la session active de l'utilisateur connecté.
  */
 export function purgeLocalStorageData(): void {
   if (typeof localStorage === 'undefined') return;
@@ -721,10 +820,10 @@ export function purgeLocalStorageData(): void {
       } catch (_) {}
     });
 
-    // Scanner également les clés dynamiques commençant par chery_tn_
+    // Scanner également les clés dynamiques commençant par chery_tn_, sans toucher à la session utilisateur
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
-      if (k && (k.startsWith('chery_tn_') || k === 'chery_timesheet_notes')) {
+      if (k && k !== SESSION_USER_KEY && (k.startsWith('chery_tn_') || k === 'chery_timesheet_notes')) {
         try {
           localStorage.removeItem(k);
         } catch (_) {}
@@ -739,6 +838,19 @@ let inMemoryReservations: Reservation[] = [...INITIAL_RESERVATIONS];
 let inMemoryTrash: DeletedReservationItem[] = [];
 let inMemoryDeletedReservationIds: Set<string> = new Set();
 let inMemoryDeletedCarIds: Set<string> = new Set();
+let inMemoryDeletedCommercialIds: Set<string> = new Set();
+
+export function getDeletedCommercialIds(): Set<string> {
+  return inMemoryDeletedCommercialIds;
+}
+
+export function saveDeletedCommercialIds(set: Set<string> | string[]): void {
+  if (Array.isArray(set)) {
+    inMemoryDeletedCommercialIds = new Set(set);
+  } else if (set instanceof Set) {
+    inMemoryDeletedCommercialIds = set;
+  }
+}
 let inMemoryCommercials: CommercialUser[] = [...INITIAL_COMMERCIALS];
 let inMemorySiteSettings: SiteSettings = { ...DEFAULT_SITE_SETTINGS };
 let inMemoryKnowledgeBase: KnowledgeBaseItem[] = [...INITIAL_KNOWLEDGE_BASE];
@@ -808,7 +920,13 @@ export function saveDeletedCarIds(set: Set<string>): void {
 
 export function getStoredCars(): CarModel[] {
   const deletedIds = getDeletedCarIds();
-  return inMemoryCars.filter((car) => !isVirtualCar(car) && !deletedIds.has(car.id));
+  const source = inMemoryCars && inMemoryCars.length > 0 ? inMemoryCars : INITIAL_CARS;
+  const valid = source.filter((car) => !isVirtualCar(car) && !deletedIds.has(car.id));
+  if (valid.length === 0) {
+    inMemoryCars = [...INITIAL_CARS];
+    return INITIAL_CARS.filter((car) => !deletedIds.has(car.id));
+  }
+  return valid;
 }
 
 export function saveStoredCars(cars: CarModel[]): void {
@@ -848,11 +966,53 @@ export function isDeprecatedCommercialUser(u: { id?: string; name?: string; emai
 }
 
 export function getStoredCommercials(): CommercialUser[] {
-  return inMemoryCommercials.filter((u) => !isDeprecatedCommercialUser(u));
+  const deletedIds = getDeletedCommercialIds();
+  const map = new Map<string, CommercialUser>();
+  INITIAL_COMMERCIALS.forEach((u) => {
+    if (u && u.id && !deletedIds.has(u.id)) map.set(u.id, u);
+  });
+  inMemoryCommercials.forEach((u) => {
+    if (u && u.id && !deletedIds.has(u.id)) {
+      const existing = map.get(u.id);
+      map.set(u.id, { ...existing, ...u });
+    }
+  });
+  return Array.from(map.values()).map((u) => {
+    const nameNorm = (u.name || '').toLowerCase().trim();
+    if (u.id === 'user-1793626212706' || nameNorm.includes('ali mokhtar') || (nameNorm.includes('ali') && nameNorm.includes('mokhtar'))) {
+      return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+    }
+    if (u.id === 'user-1793711854935' || nameNorm.includes('bassem jerbi') || (nameNorm.includes('bassem') && nameNorm.includes('jerbi'))) {
+      return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+    }
+    return u;
+  }).filter((u) => !isDeprecatedCommercialUser(u) && !deletedIds.has(u.id));
 }
 
 export function saveStoredCommercials(commercials: CommercialUser[]): void {
-  inMemoryCommercials = commercials || [];
+  const deletedIds = getDeletedCommercialIds();
+  const map = new Map<string, CommercialUser>();
+  INITIAL_COMMERCIALS.forEach((u) => {
+    if (u && u.id && !deletedIds.has(u.id)) map.set(u.id, u);
+  });
+  if (Array.isArray(commercials)) {
+    commercials.forEach((u) => {
+      if (u && u.id && !deletedIds.has(u.id)) {
+        const existing = map.get(u.id);
+        map.set(u.id, { ...existing, ...u });
+      }
+    });
+  }
+  inMemoryCommercials = Array.from(map.values()).map((u) => {
+    const nameNorm = (u.name || '').toLowerCase().trim();
+    if (u.id === 'user-1793626212706' || nameNorm.includes('ali mokhtar') || (nameNorm.includes('ali') && nameNorm.includes('mokhtar'))) {
+      return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+    }
+    if (u.id === 'user-1793711854935' || nameNorm.includes('bassem jerbi') || (nameNorm.includes('bassem') && nameNorm.includes('jerbi'))) {
+      return { ...u, role: 'direction_ventes' as UserRole, password: u.password || '123' };
+    }
+    return u;
+  }).filter((u) => !deletedIds.has(u.id));
 }
 
 export function getStoredTestDrives(): TestDriveAppointment[] {
@@ -894,6 +1054,17 @@ export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
 
 export const DEFAULT_COMMERCIAL_PERMISSIONS: UserPermissions = {
   canCreateReservation: true,
+  canCancelReservation: false,
+  canEditValidatedReservations: false,
+  canEditPrices: false,
+  canManageStock: false,
+  canAccessAdminPanel: false,
+  canPrintVouchers: true,
+  canExportReports: true,
+};
+
+export const DEFAULT_DIRECTION_VENTES_PERMISSIONS: UserPermissions = {
+  canCreateReservation: false,
   canCancelReservation: false,
   canEditValidatedReservations: false,
   canEditPrices: false,

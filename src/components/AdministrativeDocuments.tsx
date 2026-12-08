@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { AdministrativeDocument, AdminDocCategory, CommercialUser } from '../types';
+import { PdfViewer } from './PdfViewer';
+import { ImageViewer } from './ImageViewer';
 import {
   FileText,
   FileCheck,
@@ -25,7 +27,8 @@ import {
   CheckSquare,
   Square,
   Clock,
-  Printer
+  Printer,
+  Maximize2
 } from 'lucide-react';
 
 interface AdministrativeDocumentsProps {
@@ -93,16 +96,17 @@ export const AdministrativeDocuments: React.FC<AdministrativeDocumentsProps> = (
   onDeleteDocument,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<AdminDocCategory | 'all'>('all');
-  const [selectedFormat, setSelectedFormat] = useState<'all' | 'pdf' | 'docx'>('all');
+  const [selectedFormat, setSelectedFormat] = useState<'all' | 'pdf' | 'docx' | 'image'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<AdministrativeDocument | null>(null);
+  const [previewTab, setPreviewTab] = useState<'checklist' | 'viewer'>('viewer');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // New Document Form State
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<AdminDocCategory>('leasing');
-  const [newFormat, setNewFormat] = useState<'pdf' | 'docx'>('pdf');
+  const [newFormat, setNewFormat] = useState<'pdf' | 'docx' | 'jpg' | 'png'>('pdf');
   const [newDescription, setNewDescription] = useState('');
   const [newApplicableModels, setNewApplicableModels] = useState('Tous modèles Chery');
   const [newChecklistText, setNewChecklistText] = useState('');
@@ -127,19 +131,20 @@ export const AdministrativeDocuments: React.FC<AdministrativeDocumentsProps> = (
     if (!file) return;
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
     const isDocx =
       file.name.toLowerCase().endsWith('.docx') ||
       file.name.toLowerCase().endsWith('.doc') ||
       file.type.includes('word');
 
-    if (!isPdf && !isDocx) {
-      setFormError('Format invalide. Veuillez sélectionner un fichier PDF (.pdf) ou Word (.docx / .doc).');
+    if (!isPdf && !isDocx && !isImage) {
+      setFormError('Format invalide. Veuillez sélectionner un fichier PDF (.pdf), Image (.jpg, .png) ou Word (.docx / .doc).');
       return;
     }
 
     setFormError('');
     setUploadedFileName(file.name);
-    setNewFormat(isPdf ? 'pdf' : 'docx');
+    setNewFormat(isPdf ? 'pdf' : isImage ? 'png' : 'docx');
 
     if (!newTitle) {
       const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ');
@@ -528,11 +533,14 @@ export const AdministrativeDocuments: React.FC<AdministrativeDocumentsProps> = (
 
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => setPreviewDoc(doc)}
-                      title="Visualiser la check-list"
+                      onClick={() => {
+                        setPreviewDoc(doc);
+                        setPreviewTab(doc.fileUrl ? 'viewer' : 'checklist');
+                      }}
+                      title="Visualiser le document (PDF / Image / Check-list)"
                       className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                     >
-                      <Eye className="w-3.5 h-3.5" />
+                      <Eye className="w-3.5 h-3.5 text-amber-400" />
                     </button>
 
                     <button
@@ -735,109 +743,217 @@ export const AdministrativeDocuments: React.FC<AdministrativeDocumentsProps> = (
         </div>
       )}
 
-      {/* MODAL: PREVIEW DOCUMENT & INTERACTIVE CHECKLIST */}
+      {/* MODAL: PREVIEW DOCUMENT (PDF VIEWER / IMAGE VIEWER / CHECKLIST) */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl flex flex-col">
-            <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950 flex items-center justify-between sticky top-0 z-10">
-              <div className="flex items-center gap-3">
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+          <div
+            className={`bg-slate-900 border border-slate-800 rounded-2xl w-full ${
+              previewTab === 'viewer' ? 'max-w-5xl h-[88vh]' : 'max-w-3xl max-h-[90vh]'
+            } overflow-hidden shadow-2xl flex flex-col transition-all duration-200`}
+          >
+            {/* Modal Header */}
+            <div className="p-3.5 sm:p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                     previewDoc.fileFormat === 'pdf'
                       ? 'bg-rose-600/20 border border-rose-500/30 text-rose-400'
+                      : previewDoc.fileFormat === 'png' || previewDoc.fileFormat === 'jpg' || previewDoc.fileFormat === 'image'
+                      ? 'bg-emerald-600/20 border border-emerald-500/30 text-emerald-400'
                       : 'bg-blue-600/20 border border-blue-500/30 text-blue-400'
                   }`}
                 >
-                  <FileText className="w-5 h-5" />
+                  <FileText className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">{previewDoc.title}</h3>
-                  <p className="text-xs text-slate-400">
-                    {previewDoc.categoryLabel} • Format {previewDoc.fileFormat.toUpperCase()} ({previewDoc.fileSizeFormatted})
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setPreviewDoc(null)}
-                className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 sm:p-6 space-y-4 flex-1">
-              {previewDoc.description && (
-                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300 leading-relaxed">
-                  <p className="font-bold text-white mb-1">Description & Utilisation :</p>
-                  {previewDoc.description}
-                </div>
-              )}
-
-              {/* Interactive Checklist Items */}
-              {previewDoc.checklistItems && previewDoc.checklistItems.length > 0 ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                      <CheckSquare className="w-4 h-4 text-emerald-400" />
-                      <span>Grille des Pièces & Étapes de Contrôle :</span>
-                    </h4>
-                    <span className="text-[11px] text-slate-400 font-mono">
-                      {previewDoc.checklistItems.length} points
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white truncate" title={previewDoc.title}>
+                    {previewDoc.title}
+                  </h3>
+                  <p className="text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
+                    <span>{previewDoc.categoryLabel}</span>
+                    <span>•</span>
+                    <span className="font-mono uppercase font-bold text-slate-300">
+                      Format {previewDoc.fileFormat.toUpperCase()}
                     </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {previewDoc.checklistItems.map((item, idx) => {
-                      const isChecked = checkedItems[`${previewDoc.id}-${idx}`] || false;
-
-                      return (
-                        <div
-                          key={idx}
-                          onClick={() => toggleCheckItem(idx)}
-                          className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
-                            isChecked
-                              ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
-                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="mt-0.5 shrink-0">
-                            {isChecked ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                            ) : (
-                              <Square className="w-4 h-4 text-slate-500" />
-                            )}
-                          </div>
-                          <div className="text-xs font-medium leading-tight">
-                            <span className={isChecked ? 'line-through opacity-70' : ''}>{item}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-6 bg-slate-950 rounded-xl border border-slate-800 text-center space-y-2">
-                  <FileText className="w-8 h-8 text-slate-500 mx-auto" />
-                  <p className="text-xs text-slate-400">
-                    Fichier complet prêt pour le téléchargement ({previewDoc.fileName}).
+                    <span>({previewDoc.fileSizeFormatted})</span>
                   </p>
                 </div>
-              )}
+              </div>
 
-              {/* Metadata Details */}
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[10px]">Modèles Applicables :</span>
-                  <strong className="text-slate-200">{previewDoc.applicableModels || 'Tous modèles'}</strong>
+              {/* View Mode Tabs & Close */}
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('viewer')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      previewTab === 'viewer'
+                        ? 'bg-red-600 text-white shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Aperçu PDF / Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('checklist')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      previewTab === 'checklist'
+                        ? 'bg-red-600 text-white shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>Check-list ({previewDoc.checklistItems?.length || 0})</span>
+                  </button>
                 </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px]">Publié par :</span>
-                  <strong className="text-slate-200">{previewDoc.uploadedBy}</strong>
-                </div>
+
+                <button
+                  onClick={() => setPreviewDoc(null)}
+                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+                  title="Fermer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
             </div>
 
-            <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3">
+            {/* Modal Body */}
+            {previewTab === 'viewer' ? (
+              <div className="flex-1 min-h-0 bg-slate-950 flex flex-col overflow-hidden">
+                {previewDoc.fileUrl &&
+                (previewDoc.fileFormat === 'png' ||
+                  previewDoc.fileFormat === 'jpg' ||
+                  previewDoc.fileFormat === 'image' ||
+                  previewDoc.fileUrl.startsWith('data:image/') ||
+                  /\.(jpe?g|png|webp|gif)$/i.test(previewDoc.fileUrl)) ? (
+                  <ImageViewer
+                    src={previewDoc.fileUrl}
+                    title={previewDoc.title}
+                    downloadFileName={previewDoc.fileName}
+                    isEmbedded={true}
+                    className="w-full h-full flex-1"
+                  />
+                ) : previewDoc.fileUrl &&
+                  (previewDoc.fileFormat === 'pdf' ||
+                    previewDoc.fileUrl.startsWith('data:application/pdf') ||
+                    previewDoc.fileUrl.endsWith('.pdf')) ? (
+                  <PdfViewer
+                    url={previewDoc.fileUrl}
+                    title={previewDoc.title}
+                    downloadFileName={previewDoc.fileName}
+                    className="w-full h-full flex-1 min-h-0"
+                  />
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4 my-auto">
+                    <div className="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700 flex items-center justify-center text-amber-400">
+                      <FileText className="w-8 h-8" />
+                    </div>
+                    <div className="max-w-md">
+                      <h4 className="text-sm font-bold text-white mb-1">
+                        Aperçu direct du document ({previewDoc.fileName})
+                      </h4>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Ce document est au format {previewDoc.fileFormat.toUpperCase()}. Vous pouvez consulter la grille de contrôle interactive ou le télécharger.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab('checklist')}
+                        className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                      >
+                        Consulter la Check-list
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(previewDoc)}
+                        className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-xl shadow flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Télécharger ({previewDoc.fileFormat.toUpperCase()})</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto">
+                {previewDoc.description && (
+                  <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300 leading-relaxed">
+                    <p className="font-bold text-white mb-1">Description & Utilisation :</p>
+                    {previewDoc.description}
+                  </div>
+                )}
+
+                {/* Interactive Checklist Items */}
+                {previewDoc.checklistItems && previewDoc.checklistItems.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+                        <CheckSquare className="w-4 h-4 text-emerald-400" />
+                        <span>Grille des Pièces & Étapes de Contrôle :</span>
+                      </h4>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {previewDoc.checklistItems.length} points
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {previewDoc.checklistItems.map((item, idx) => {
+                        const isChecked = checkedItems[`${previewDoc.id}-${idx}`] || false;
+
+                        return (
+                          <div
+                            key={idx}
+                            onClick={() => toggleCheckItem(idx)}
+                            className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
+                              isChecked
+                                ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="mt-0.5 shrink-0">
+                              {isChecked ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-500" />
+                              )}
+                            </div>
+                            <div className="text-xs font-medium leading-tight">
+                              <span className={isChecked ? 'line-through opacity-70' : ''}>{item}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-6 bg-slate-950 rounded-xl border border-slate-800 text-center space-y-2">
+                    <FileText className="w-8 h-8 text-slate-500 mx-auto" />
+                    <p className="text-xs text-slate-400">
+                      Fichier complet prêt pour le téléchargement ({previewDoc.fileName}).
+                    </p>
+                  </div>
+                )}
+
+                {/* Metadata Details */}
+                <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Modèles Applicables :</span>
+                    <strong className="text-slate-200">{previewDoc.applicableModels || 'Tous modèles'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Publié par :</span>
+                    <strong className="text-slate-200">{previewDoc.uploadedBy}</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Modal Footer */}
+            <div className="p-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setPreviewDoc(null)}

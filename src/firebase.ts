@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { CarModel, Reservation, CommercialUser, SiteSettings, CarAccessory, CustomQuote, TestDriveAppointment, StockRequest, AdministrativeDocument, AuditLogEntry, KnowledgeBaseItem, DocumentTemplateConfig } from './types';
-import { INITIAL_CARS, INITIAL_RESERVATIONS, INITIAL_COMMERCIALS, DEFAULT_SITE_SETTINGS, isVirtualCar, INITIAL_ADMIN_DOCUMENTS, INITIAL_AUDIT_LOGS, INITIAL_KNOWLEDGE_BASE } from './data/cheryData';
+import { INITIAL_CARS, INITIAL_RESERVATIONS, INITIAL_COMMERCIALS, DEFAULT_SITE_SETTINGS, isVirtualCar, INITIAL_ADMIN_DOCUMENTS, INITIAL_AUDIT_LOGS, INITIAL_KNOWLEDGE_BASE, getDeletedCommercialIds } from './data/cheryData';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -217,14 +217,30 @@ export async function seedInitialDataIfEmpty() {
 
     if (isFirestoreQuotaExceeded()) return;
     const commSnap = await withTimeout(getDocs(commercialsCollection), 4000);
+    const deletedCommIds = getDeletedCommercialIds();
     if (commSnap.empty) {
       console.log('Seeding initial commercials to Firestore...');
       const batch = writeBatch(db);
-      INITIAL_COMMERCIALS.forEach((comm) => {
+      INITIAL_COMMERCIALS.filter(c => !deletedCommIds.has(c.id)).forEach((comm) => {
         const docRef = doc(db, 'commercials', comm.id);
         batch.set(docRef, sanitizeForFirestore(comm));
       });
       await withTimeout(batch.commit(), 4000);
+    } else {
+      // Synchroniser uniquement les utilisateurs non supprimés
+      const existingIds = new Set(commSnap.docs.map((d) => d.id));
+      const missingOrCoreUsers = INITIAL_COMMERCIALS.filter(
+        (c) => !deletedCommIds.has(c.id) && (!existingIds.has(c.id) || c.role === 'direction_ventes')
+      );
+      if (missingOrCoreUsers.length > 0) {
+        console.log(`Syncing ${missingOrCoreUsers.length} missing/core commercials to Firestore...`);
+        const batch = writeBatch(db);
+        missingOrCoreUsers.forEach((comm) => {
+          const docRef = doc(db, 'commercials', comm.id);
+          batch.set(docRef, sanitizeForFirestore(comm), { merge: true });
+        });
+        await withTimeout(batch.commit(), 4000);
+      }
     }
 
     if (isFirestoreQuotaExceeded()) return;
@@ -549,28 +565,66 @@ export async function fetchAllReservationsFromFirestore(): Promise<Reservation[]
  * Delete reservation from Firestore
  */
 export async function deleteReservationFromFirestore(resId: string) {
+  if (isFirestoreQuotaExceeded()) return;
   try {
-    await deleteDoc(doc(db, 'reservations', resId));
+    const cleanId = String(resId || '').trim();
+    if (!cleanId) return;
+    await deleteDoc(doc(db, 'reservations', cleanId));
+    if (cleanId !== cleanId.toUpperCase()) {
+      try { await deleteDoc(doc(db, 'reservations', cleanId.toUpperCase())); } catch (_) {}
+    }
   } catch (e) {
+    if (isFirestoreQuotaError(e)) return;
     console.error('Error deleting reservation from Firestore:', e);
   }
 }
 
 /**
- * Delete all reservations from Firestore
+ * Delete all reservations from Firestore with chunked batches and verification
  */
-export async function deleteAllReservationsFromFirestore() {
-  if (isFirestoreQuotaExceeded()) return;
+export async function deleteAllReservationsFromFirestore(): Promise<{ success: boolean; count: number }> {
+  if (isFirestoreQuotaExceeded()) return { success: false, count: 0 };
   try {
+    resetFirestoreQuota();
     const snap = await getDocs(reservationsCollection);
-    const batch = writeBatch(db);
-    snap.docs.forEach((d) => {
-      batch.delete(d.ref);
-    });
-    await batch.commit();
+    const docs = snap.docs;
+    const count = docs.length;
+    console.log(`[Firestore] Purging all ${count} reservations from Firestore in chunked batches...`);
+
+    const chunkSize = 100;
+    for (let i = 0; i < docs.length; i += chunkSize) {
+      const chunk = docs.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      chunk.forEach((d) => {
+        batch.delete(d.ref);
+      });
+      await withTimeout(batch.commit(), 10000);
+    }
+
+    // Double-check verification pass to ensure 0 remaining
+    try {
+      const verifySnap = await getDocs(reservationsCollection);
+      if (verifySnap.docs.length > 0) {
+        for (const remDoc of verifySnap.docs) {
+          await deleteDoc(remDoc.ref);
+        }
+      }
+    } catch (_) {}
+
+    return { success: true, count };
   } catch (e) {
-    if (isFirestoreQuotaError(e)) return;
+    if (isFirestoreQuotaError(e)) return { success: false, count: 0 };
     console.error('Error clearing reservations in Firestore:', e);
+    try {
+      const snap = await getDocs(reservationsCollection);
+      for (const d of snap.docs) {
+        await deleteDoc(d.ref);
+      }
+      return { success: true, count: snap.docs.length };
+    } catch (fallbackErr) {
+      console.error('Fallback error deleting reservations from Firestore:', fallbackErr);
+      throw fallbackErr;
+    }
   }
 }
 

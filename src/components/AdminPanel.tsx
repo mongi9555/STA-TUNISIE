@@ -6,12 +6,12 @@ import { UserPhotoUploadModal } from './UserPhotoUploadModal';
 import { CarPhotoUploadModal } from './CarPhotoUploadModal';
 import { StaLogo } from './StaLogo';
 import { AuditLogViewer } from './AuditLogViewer';
-import { TursoDashboard } from './TursoDashboard';
 import { SuperAdminTimesheet } from './SuperAdminTimesheet';
 import { DailyBackupsManager } from './DailyBackupsManager';
 import {
   DEFAULT_ADMIN_PERMISSIONS,
   DEFAULT_COMMERCIAL_PERMISSIONS,
+  DEFAULT_DIRECTION_VENTES_PERMISSIONS,
   PRESET_AUTOMOTIVE_WALLPAPERS,
   AUTOMOTIVE_THEME_DEFINITIONS,
   isPickupCar,
@@ -98,6 +98,7 @@ interface AdminPanelProps {
   onEditColor?: (carId: string, colorId: string, updatedColorProps: Partial<CarColor>) => void;
   onDeleteColor?: (carId: string, colorId: string) => void;
   onEditCarModel?: (updatedCar: CarModel) => void;
+  onToggleHideCar?: (carId: string, isHidden: boolean) => void;
   onAddCarModel?: (newCar: CarModel) => void;
   onDeleteCarModel?: (carId: string) => void;
   onAddCommercial: (newUser: CommercialUser) => void;
@@ -111,9 +112,12 @@ interface AdminPanelProps {
   onDeleteStockRequest?: (requestId: string) => void;
   onImportDatabase?: (data: any) => void;
   onResetToFactoryDefaults?: () => void;
+  onResetAllStockToZero?: () => void;
   onManualSave?: () => void;
   onSyncFirestore?: () => Promise<void>;
   onRecoverMultiSource?: () => Promise<void>;
+  onPurgeAllReservationsFirestore?: () => Promise<{ success: boolean; count: number }>;
+  onDeleteAllReservations?: () => Promise<{ success: boolean; count: number } | void> | void;
 }
 
 export const getCheryModelDefaultPhoto = (name: string, category?: string): string => {
@@ -167,6 +171,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onEditColor,
   onDeleteColor,
   onEditCarModel,
+  onToggleHideCar,
   onAddCarModel,
   onDeleteCarModel,
   onAddCommercial,
@@ -180,14 +185,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onDeleteStockRequest,
   onImportDatabase,
   onResetToFactoryDefaults,
+  onResetAllStockToZero,
   onManualSave,
   onSyncFirestore,
   onRecoverMultiSource,
+  onPurgeAllReservationsFirestore,
+  onDeleteAllReservations,
 }) => {
-  const [activeAdminTab, setActiveAdminTab] = useState<'firestore' | 'inventory' | 'commercials' | 'stock_requests' | 'audit_log' | 'timesheet' | 'branding' | 'favicon' | 'database' | 'turso'>('firestore');
+  const [activeAdminTab, setActiveAdminTab] = useState<'firestore' | 'inventory' | 'commercials' | 'stock_requests' | 'audit_log' | 'timesheet' | 'branding' | 'favicon' | 'database'>('firestore');
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
+  const [isPurgingFirestore, setIsPurgingFirestore] = useState(false);
+  const [showPurgeFirestoreConfirmModal, setShowPurgeFirestoreConfirmModal] = useState(false);
   const [firestoreSyncMsg, setFirestoreSyncMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [dbImportStatusMsg, setDbImportStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isResetStockAdminModalOpen, setIsResetStockAdminModalOpen] = useState(false);
 
   // Stock Request Filter State
   const [stockRequestStatusFilter, setStockRequestStatusFilter] = useState<'all' | 'En attente' | 'Approuvé' | 'Refusé'>('all');
@@ -467,6 +478,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newColorHex, setNewColorHex] = useState('#1E3A8A');
   const [newColorStock, setNewColorStock] = useState<number>(5);
   const [newColorInterior, setNewColorInterior] = useState('Noir');
+
+  // Inventory Filtering & Visibility State
+  const [inventoryVisibilityFilter, setInventoryVisibilityFilter] = useState<'all' | 'visible' | 'hidden' | 'out_of_stock'>('all');
+  const [inventorySearch, setInventorySearch] = useState('');
 
   // Edit Color Modal State
   const [editingColorItem, setEditingColorItem] = useState<{ carId: string; color: CarColor } | null>(null);
@@ -768,14 +783,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const newUser: CommercialUser = {
       id: `user-${Date.now()}`,
       name: newUserName.trim(),
-      title: newUserTitle.trim() || (newUserRole === 'admin' ? 'Administrateur' : 'Commercial'),
+      title: newUserTitle.trim() || (newUserRole === 'admin' ? 'Administrateur' : newUserRole === 'direction_ventes' ? 'Direction des Ventes' : 'Commercial'),
       role: newUserRole,
       agency: newUserAgency.trim(),
       email: newUserEmail.trim(),
       phone: newUserPhone.trim(),
       password: newUserPassword.trim(),
       avatar: newUserAvatar.trim() || randomAvatar,
-      permissions: newUserRole === 'admin' ? { ...DEFAULT_ADMIN_PERMISSIONS } : { ...DEFAULT_COMMERCIAL_PERMISSIONS },
+      permissions:
+        newUserRole === 'admin'
+          ? { ...DEFAULT_ADMIN_PERMISSIONS }
+          : newUserRole === 'direction_ventes'
+          ? { ...DEFAULT_DIRECTION_VENTES_PERMISSIONS }
+          : { ...DEFAULT_COMMERCIAL_PERMISSIONS },
     };
 
     onAddCommercial(newUser);
@@ -792,7 +812,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const superAdminsList = commercials.filter((u) => u.role === 'super_admin');
   const adminsList = commercials.filter((u) => u.role === 'admin');
-  const salesList = commercials.filter((u) => u.role === 'commercial' || (!u.role && u.role !== 'admin' && u.role !== 'super_admin'));
+  const directionVentesList = commercials.filter((u) => u.role === 'direction_ventes');
+  const salesList = commercials.filter(
+    (u) =>
+      u.role === 'commercial' ||
+      (!u.role && u.role !== 'admin' && u.role !== 'super_admin' && u.role !== 'direction_ventes')
+  );
 
   const handleDeleteUserWithConfirm = (targetUser: CommercialUser) => {
     setUserToDeleteConfirm(targetUser);
@@ -1054,21 +1079,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveAdminTab('turso')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 transition-all cursor-pointer ${
-              activeAdminTab === 'turso'
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
-                : 'text-indigo-300 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Database className="w-4 h-4 text-indigo-400" />
-            <span>Dashboard Turso (Espace & Synchro Quotidienne)</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-mono font-bold">
-              mongi95
-            </span>
-          </button>
 
           <button
             type="button"
@@ -1118,7 +1128,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  disabled={isSyncingFirestore}
+                  disabled={isSyncingFirestore || isPurgingFirestore}
                   onClick={async () => {
                     setIsSyncingFirestore(true);
                     setFirestoreSyncMsg(null);
@@ -1147,7 +1157,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={isSyncingFirestore}
+                  disabled={isSyncingFirestore || isPurgingFirestore}
                   onClick={async () => {
                     setIsSyncingFirestore(true);
                     setFirestoreSyncMsg(null);
@@ -1168,10 +1178,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setIsSyncingFirestore(false);
                     }
                   }}
-                  className="px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs rounded-xl shadow-lg shadow-red-950/50 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-xs rounded-xl shadow-lg shadow-blue-950/50 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-4 h-4 ${isSyncingFirestore ? 'animate-spin' : ''}`} />
                   <span>🔄 Reconstruire les Bons Manquants & Sync Multi-Sources</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSyncingFirestore || isPurgingFirestore}
+                  onClick={() => setShowPurgeFirestoreConfirmModal(true)}
+                  className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs rounded-xl shadow-lg shadow-rose-950/60 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 border border-rose-400/40"
+                  title="Supprimer définitivement tous les bons de réservation de la base Firestore"
+                >
+                  <Trash2 className={`w-4 h-4 ${isPurgingFirestore ? 'animate-spin' : ''}`} />
+                  <span>🗑️ Supprimer les Bons de Réservation de Firestore</span>
                 </button>
               </div>
             </div>
@@ -1341,14 +1362,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </div>
 
+          {/* Controleur de Masquage / Visibilité Catalogue */}
+          {(() => {
+            const zeroStockVisibleCars = cars.filter(
+              (c) => !c.isHidden && c.colors.reduce((s, col) => s + col.stock, 0) === 0
+            );
+            const hiddenCarsCount = cars.filter((c) => c.isHidden).length;
+
+            return (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 shrink-0">
+                    <EyeOff className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                      <span>Visibilité du Catalogue ({cars.length - hiddenCarsCount} visible(s) / {cars.length} au total)</span>
+                      {hiddenCarsCount > 0 && (
+                        <span className="px-2 py-0.2 bg-rose-950 text-rose-300 border border-rose-800 text-[10px] rounded-full font-bold">
+                          {hiddenCarsCount} masquée(s)
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Masquez les modèles en rupture de stock pour qu'ils n'apparaissent plus dans la sélection des bons de réservation.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                  {zeroStockVisibleCars.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Masquer les ${zeroStockVisibleCars.length} voiture(s) actuellement à 0 stock ?`
+                          )
+                        ) {
+                          zeroStockVisibleCars.forEach((c) => onToggleHideCar?.(c.id, true));
+                        }
+                      }}
+                      className="px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs rounded-xl shadow-lg shadow-rose-900/40 border border-rose-500/50 flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+                      title="Masquer automatiquement du catalogue toutes les voitures dont le stock total est égal à 0"
+                    >
+                      <EyeOff className="w-4 h-4" />
+                      <span>Masquer les {zeroStockVisibleCars.length} voiture(s) à 0 stock</span>
+                    </button>
+                  )}
+
+                  {hiddenCarsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cars.filter((c) => c.isHidden).forEach((c) => onToggleHideCar?.(c.id, false));
+                      }}
+                      className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+                      title="Rendre à nouveau toutes les voitures masquées visibles dans le catalogue"
+                    >
+                      <Eye className="w-4 h-4 text-emerald-400" />
+                      <span>Afficher toutes ({hiddenCarsCount})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {cars.map((car) => {
               const isAddingColor = addingColorCarId === car.id;
+              const totalStock = car.colors.reduce((sum, col) => sum + col.stock, 0);
+              const isOutOfStock = totalStock === 0;
 
               return (
                 <div
                   key={car.id}
-                  className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-md space-y-4"
+                  className={`bg-slate-900 border rounded-2xl p-5 shadow-md space-y-4 transition-all ${
+                    car.isHidden
+                      ? 'border-rose-900/60 bg-slate-950/80 opacity-90'
+                      : isOutOfStock
+                      ? 'border-amber-500/30'
+                      : 'border-slate-800'
+                  }`}
                 >
                   {/* Car Header & Model Edit Actions */}
                   <div className="flex items-start justify-between border-b border-slate-800 pb-3 gap-2">
@@ -1368,11 +1464,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </div>
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-base font-extrabold text-white">{car.name}</h3>
                           <span className="px-2 py-0.2 bg-slate-800 text-slate-300 font-semibold rounded text-[10px]">
                             {car.category}
                           </span>
+                          {car.isHidden ? (
+                            <span className="px-2 py-0.5 bg-rose-950 text-rose-300 border border-rose-600/60 font-bold rounded text-[10px] flex items-center gap-1 shrink-0">
+                              <EyeOff className="w-3 h-3 text-rose-400" />
+                              <span>Masquée (Rupture)</span>
+                            </span>
+                          ) : isOutOfStock ? (
+                            <span className="px-2 py-0.5 bg-amber-950 text-amber-300 border border-amber-500/50 font-bold rounded text-[10px] shrink-0">
+                              Rupture de Stock (0 unit.)
+                            </span>
+                          ) : null}
                         </div>
                         <p className="text-xs text-slate-400">{car.engine} • {car.energy}</p>
                         <p className="text-[11px] text-amber-400 font-semibold">{car.guarantee}</p>
@@ -1395,7 +1501,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1 pt-1">
+                      <div className="flex items-center gap-1 pt-1 flex-wrap justify-end">
+                        {/* Bouton Masquer / Afficher spécifique */}
+                        {car.isHidden ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleHideCar?.(car.id, false)}
+                            className="px-2.5 py-1.5 bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-500/50 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shrink-0 shadow-sm"
+                            title="Rendre ce véhicule à nouveau visible dans le catalogue et les réservations"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                            <span className="text-[10px]">Afficher</span>
+                          </button>
+                        ) : isOutOfStock ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleHideCar?.(car.id, true)}
+                            className="px-2.5 py-1.5 bg-rose-900/90 hover:bg-rose-800 text-rose-200 border border-rose-500/60 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shrink-0 shadow-md shadow-rose-950/50 animate-pulse"
+                            title="Masquer cette voiture sans stock du catalogue et des réservations"
+                          >
+                            <EyeOff className="w-3.5 h-3.5 text-rose-300" />
+                            <span className="text-[10px]">Masquer (Rupture Stock)</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onToggleHideCar?.(car.id, true)}
+                            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-rose-300 border border-slate-700 rounded-lg text-xs transition-colors cursor-pointer"
+                            title="Masquer ce véhicule du catalogue"
+                          >
+                            <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => setAdminPhotoCar(car)}
@@ -1868,6 +2006,164 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             title="Gérer les permissions et droits d'accès"
                           >
                             <Shield className="w-3 h-3 text-amber-400" /> Droits
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Section 1.5: Direction des Ventes (Ali Mokhtar & Bassem Jerbi) */}
+          <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-6 shadow-md space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
+                <h4 className="text-sm font-extrabold text-white uppercase tracking-wider">
+                  Sessions Direction des Ventes ({directionVentesList.length})
+                </h4>
+              </div>
+              <span className="text-xs text-emerald-300 font-mono font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20">
+                Supervision Réseau & Conseillers (Ali Mokhtar & Bassem Jerbi)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {directionVentesList.map((dv) => {
+                const isPassVisible = !!visiblePasswords[dv.id];
+                const displayPassword = dv.password || '123';
+                const isAli = (dv.name || '').toLowerCase().includes('ali');
+                const isBassem = (dv.name || '').toLowerCase().includes('bassem');
+
+                return (
+                  <div
+                    key={dv.id}
+                    className="bg-slate-950 border border-emerald-500/40 rounded-xl p-4 space-y-3 shadow relative overflow-hidden flex flex-col justify-between"
+                  >
+                    <div className="absolute top-0 right-0 bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[10px] font-black uppercase px-2.5 py-0.5 rounded-bl-lg font-mono tracking-wider shadow">
+                      DIRECTION DES VENTES
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3">
+                          <div className="relative group cursor-pointer" onClick={() => setUserForPhotoModal(dv)}>
+                            <img
+                              src={dv.avatar}
+                              alt={dv.name}
+                              className="w-12 h-12 rounded-full object-cover border-2 border-emerald-500 shadow group-hover:brightness-75 transition-all"
+                            />
+                            <div
+                              title="Changer la photo de profil / login"
+                              className="absolute inset-0 bg-black/60 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white"
+                            >
+                              <Camera className="w-4 h-4 text-emerald-400" />
+                            </div>
+                          </div>
+                          <div>
+                            <h5 className="font-extrabold text-white text-sm flex items-center gap-1.5">
+                              <span>{dv.name}</span>
+                            </h5>
+                            <p className="text-xs font-semibold text-emerald-300">{dv.title || 'Direction des Ventes'}</p>
+                            <p className="text-[11px] text-slate-400">{dv.agency}</p>
+                          </div>
+                        </div>
+
+                        {/* Suppression réservée aux administrateurs */}
+                        {(currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
+                          <button
+                            onClick={() => handleDeleteUserWithConfirm(dv)}
+                            className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/40 border border-transparent hover:border-red-500/30 rounded-lg transition-colors cursor-pointer"
+                            title="Supprimer cette session Direction des Ventes"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Périmètre d'Accès & Validation */}
+                      <div className="p-2.5 bg-slate-900/90 border border-emerald-500/20 rounded-xl space-y-1 text-xs">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-emerald-400 flex items-center gap-1">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                            Périmètre de Validation des Bons :
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {isAli ? '6 agences' : isBassem ? '8 conseillers' : `${(dv.allowedAgencies || []).length} agences`}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-relaxed font-sans">
+                          {isAli ? (
+                            <span>
+                              <strong className="text-white">Réseau Agences :</strong> Goodi chery nabeul, tagourti chery sousse, S2A chery Gabes, LCA chery Djerba, Districars Sfax, K2EM Chery Charguia 1.
+                            </span>
+                          ) : isBassem ? (
+                            <span>
+                              <strong className="text-white">Conseillers & Agences :</strong> Hanen Chaari (et Gharbi), Marwa Frikha, Moez ben naser, ines chaari, Nader Chtourou, Racha Jebiniani.
+                            </span>
+                          ) : (
+                            <span>
+                              {((dv.allowedAgencies && dv.allowedAgencies.length > 0) ? dv.allowedAgencies.join(', ') : '') ||
+                                ((dv.allowedSalespersons && dv.allowedSalespersons.length > 0) ? dv.allowedSalespersons.join(', ') : 'Périmètre global')}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-slate-300 text-[11px]">
+                        <span className="text-slate-400 flex items-center gap-1">
+                          <Mail className="w-3 h-3 text-emerald-400" /> {dv.email}
+                        </span>
+                        <span className="text-slate-400 flex items-center gap-1">
+                          <Phone className="w-3 h-3 text-emerald-400" /> {dv.phone}
+                        </span>
+                      </div>
+
+                      {/* Password Field with Eye Toggle & Edit */}
+                      <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="text-slate-400 text-[11px] font-medium">Mot de passe :</span>
+                          <span className="font-mono font-bold text-white tracking-wider text-xs">
+                            {isPassVisible ? displayPassword : '••••••••'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => togglePasswordVisibility(dv.id)}
+                            className="p-1 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                            title={isPassVisible ? 'Masquer' : 'Afficher'}
+                          >
+                            {isPassVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingPasswordUser({ id: dv.id, name: dv.name, current: displayPassword });
+                              setInputNewPassword(displayPassword);
+                            }}
+                            className="px-2 py-1 bg-emerald-500/20 hover:bg-emerald-600 text-emerald-200 hover:text-white text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 border border-emerald-500/30"
+                            title="Réinitialiser / Changer le mot de passe"
+                          >
+                            <Key className="w-3 h-3" /> Pass
+                          </button>
+                          <button
+                            onClick={() => setEditingUserSession(dv)}
+                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1"
+                            title="Modifier les informations de la session"
+                          >
+                            <Edit2 className="w-3 h-3 text-emerald-400" /> Profil
+                          </button>
+                          <button
+                            onClick={() => setEditingUserPermissions(dv)}
+                            className="px-2 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1"
+                            title="Gérer les permissions et droits d'accès"
+                          >
+                            <Shield className="w-3 h-3 text-emerald-400" /> Droits
                           </button>
                         </div>
                       </div>
@@ -4028,6 +4324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-red-500"
                 >
                   <option value="commercial">Commercial Agence</option>
+                  <option value="direction_ventes">Direction des Ventes (Supervision Réseau)</option>
                   <option value="admin">Administrateur / Direction</option>
                   {currentUser.role === 'super_admin' && (
                     <option value="super_admin">Super Administrateur (DSI)</option>
@@ -5380,6 +5677,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-semibold"
                 >
                   <option value="commercial">Commercial Agence</option>
+                  <option value="direction_ventes">Direction des Ventes (Supervision Réseau)</option>
                   <option value="admin">Administrateur / Direction</option>
                   {currentUser.role === 'super_admin' && (
                     <option value="super_admin">Super Administrateur (DSI)</option>
@@ -5477,7 +5775,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span className="text-xs font-semibold text-slate-400">Rôle : </span>
                 <span className="text-xs font-extrabold text-amber-400 uppercase font-mono">{editingUserPermissions.role}</span>
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-slate-400 text-[11px]">Raccourcis :</span>
                 <button
                   type="button"
@@ -5492,6 +5790,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const updated = { ...editingUserPermissions, permissions: { ...DEFAULT_DIRECTION_VENTES_PERMISSIONS } };
+                    setEditingUserPermissions(updated);
+                  }}
+                  className="px-2 py-1 bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold rounded-lg cursor-pointer"
+                >
+                  Preset Dir. Ventes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     const updated = { ...editingUserPermissions, permissions: { ...DEFAULT_ADMIN_PERMISSIONS } };
                     setEditingUserPermissions(updated);
                   }}
@@ -5501,6 +5809,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Direction des Ventes : Gestion des Périmètres d'Agences & Conseillers autorisés */}
+            {editingUserPermissions.role === 'direction_ventes' && (
+              <div className="p-3 bg-emerald-950/30 border border-emerald-500/30 rounded-xl space-y-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span className="font-extrabold text-emerald-300">Périmètre de Validation Direction des Ventes</span>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-300 block">
+                    Agences du Réseau autorisées à la validation (séparées par des virgules) :
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={(editingUserPermissions.allowedAgencies || []).join(', ')}
+                    onChange={(e) => {
+                      const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+                      setEditingUserPermissions({ ...editingUserPermissions, allowedAgencies: list });
+                    }}
+                    placeholder="ex: Goodi chery nabeul, tagourti chery sousse, S2A chery Gabes, LCA chery Djerba..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-white font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-300 block">
+                    Conseillers Commerciaux autorisés à la validation (séparés par des virgules) :
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={(editingUserPermissions.allowedSalespersons || []).join(', ')}
+                    onChange={(e) => {
+                      const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+                      setEditingUserPermissions({ ...editingUserPermissions, allowedSalespersons: list });
+                    }}
+                    placeholder="ex: Hanen Chaari, Marwa Frikha, Moez ben naser, ines chaari, Nader Chtourou..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-white font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Permissions Toggles List */}
             <div className="space-y-2.5 text-xs">
@@ -5514,7 +5862,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 { key: 'canPrintVouchers', label: 'Impression & Téléchargement des Bons de Réservation', desc: 'Accès à l\'exportation PDF/Imprimante des reçus clients' },
                 { key: 'canExportReports', label: 'Exportation des rapports d\'activité et statistiques', desc: 'Autorise le téléchargement des récapitulatifs agences' },
               ].map((perm) => {
-                const currentPerms = editingUserPermissions.permissions || (editingUserPermissions.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_COMMERCIAL_PERMISSIONS);
+                const currentPerms = editingUserPermissions.permissions || (
+                  editingUserPermissions.role === 'admin'
+                    ? DEFAULT_ADMIN_PERMISSIONS
+                    : editingUserPermissions.role === 'direction_ventes'
+                    ? DEFAULT_DIRECTION_VENTES_PERMISSIONS
+                    : DEFAULT_COMMERCIAL_PERMISSIONS
+                );
                 const isChecked = !!currentPerms[perm.key as keyof UserPermissions];
 
                 return (
@@ -5675,9 +6029,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             {/* Daily Backups Management Component */}
             <DailyBackupsManager onDatabaseRestored={onManualSave} />
 
-            {/* Turso Database Integration Section (Org: mongi95) */}
-            <TursoDashboard />
-
             {/* Import & Restore Section */}
             <div className="bg-slate-950 p-6 rounded-2xl border border-slate-800 space-y-4">
               <h4 className="text-sm font-extrabold text-white flex items-center gap-2">
@@ -5703,10 +6054,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {onResetToFactoryDefaults && (
                   <button
                     onClick={() => {
-                      if (window.confirm("Êtes-vous sûr de vouloir réinitialiser les véhicules aux modèles de série par défaut ?")) {
-                        onResetToFactoryDefaults();
-                        setDbImportStatusMsg({ type: 'success', text: 'Réinitialisation aux modèles de série effectuée avec succès.' });
-                      }
+                      onResetToFactoryDefaults();
+                      setDbImportStatusMsg({ type: 'success', text: 'Réinitialisation aux modèles de série effectuée avec succès.' });
                     }}
                     className="w-full sm:w-auto px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all border border-slate-700"
                   >
@@ -5714,16 +6063,83 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>Réinitialiser aux Modèles de Série</span>
                   </button>
                 )}
+
+                {onResetAllStockToZero && (
+                  <button
+                    type="button"
+                    onClick={() => setIsResetStockAdminModalOpen(true)}
+                    className="w-full sm:w-auto px-4 py-3 bg-red-950/80 hover:bg-red-700 text-red-300 hover:text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all border border-red-800/80 hover:border-red-500 shadow-md"
+                  >
+                    <RotateCcw className="w-4 h-4 text-red-400" />
+                    <span>Mettre Tous les Stocks à Zéro</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isPurgingFirestore}
+                  onClick={() => setShowPurgeFirestoreConfirmModal(true)}
+                  className="w-full sm:w-auto px-4 py-3 bg-rose-950/80 hover:bg-rose-700 text-rose-300 hover:text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all border border-rose-800/80 hover:border-rose-500 shadow-md disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-400" />
+                  <span>Purger Tous les Bons de Firestore</span>
+                </button>
               </div>
             </div>
           </div>
+
+          {/* Modal de Confirmation Admin : Remise à Zéro des Stocks */}
+          {isResetStockAdminModalOpen && (
+            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-slate-900 border border-red-800/80 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-in fade-in duration-200">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-red-950/80 border border-red-600/50 flex items-center justify-center text-red-400 shrink-0">
+                    <RotateCcw className="w-6 h-6 animate-spin text-red-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-black text-white">Mettre tout le stock à zéro</h3>
+                    <p className="text-xs text-red-300 font-medium">Réinitialisation complète du parc</p>
+                  </div>
+                </div>
+
+                <div className="bg-red-950/40 border border-red-900/60 rounded-xl p-4 text-xs text-slate-300 leading-relaxed space-y-2">
+                  <p>
+                    Êtes-vous sûr de vouloir mettre à <strong className="text-white">zéro (0 unité)</strong> le stock et les réservations de l'ensemble des modèles de véhicules ?
+                  </p>
+                  <p className="text-red-400 font-semibold">
+                    ⚠️ Cette opération conserve tous les modèles au catalogue mais réinitialise les compteurs de stock à 0.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsResetStockAdminModalOpen(false)}
+                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 transition-all cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setIsResetStockAdminModalOpen(false);
+                      if (onResetAllStockToZero) {
+                        await onResetAllStockToZero();
+                      }
+                      setDbImportStatusMsg({ type: 'success', text: 'Stock de toutes les voitures réinitialisé à zéro.' });
+                    }}
+                    className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-black text-xs rounded-xl shadow-lg hover:shadow-red-900/50 border border-red-500 transition-all cursor-pointer flex items-center gap-2"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Confirmer mise à zéro (0 unité)</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* TAB: TURSO DATABASE DASHBOARD (ESPACE STORAGE & EXPORT HEBDO) */}
-      {activeAdminTab === 'turso' && (
-        <TursoDashboard />
-      )}
 
       {/* TAB: AUDIT LOG (10 LAST ACTIONS ON STOCKS & PRICES) */}
       {activeAdminTab === 'audit_log' && (
@@ -5868,6 +6284,95 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <Trash2 className="w-4 h-4" /> Supprimer Définitivement
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PURGE DEFINITIVE DES BONS DE RESERVATION DE FIRESTORE */}
+      {showPurgeFirestoreConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+          <div className="bg-slate-900 border-2 border-red-500/80 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 text-left animate-in fade-in duration-200">
+            <div className="flex items-center gap-3 border-b border-slate-800 pb-4">
+              <div className="p-3 bg-red-600/20 text-red-400 border border-red-500/40 rounded-2xl shadow-inner">
+                <AlertTriangle className="w-7 h-7 text-red-500" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white tracking-tight">
+                  Supprimer Définitivement les Bons de Firestore
+                </h3>
+                <p className="text-xs text-red-300 font-mono">
+                  Base Cloud : ai-studio-cherytunisierser-31ef1dc0-2eb3-4096-af83-1d65c3033f08
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+              <p className="p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-red-200">
+                ⚠️ <strong>Action Irréversible :</strong> Vous êtes sur le point de supprimer <strong>DÉFINITIVEMENT tous les bons de réservation</strong> de la base Firebase Firestore Enterprise (collection <code className="text-amber-300 font-mono">reservations</code>) ainsi que de la base locale, de la corbeille et des serveurs.
+              </p>
+              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5 font-mono text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Bons actuellement en mémoire :</span>
+                  <span className="font-bold text-amber-400">{reservations.length}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Collection ciblée dans Firestore :</span>
+                  <span className="font-bold text-emerald-400">/reservations</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Mode de suppression :</span>
+                  <span className="font-bold text-red-400">Chunked Batch Purge (100% Garanti)</span>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-400 italic">
+                Cette suppression garantit qu'aucun ancien bon résiduel ne sera rechargé ou restauré par l'écouteur en direct ou les synchronisations automatiques.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isPurgingFirestore}
+                onClick={() => setShowPurgeFirestoreConfirmModal(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl cursor-pointer transition-colors disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isPurgingFirestore}
+                onClick={async () => {
+                  setIsPurgingFirestore(true);
+                  try {
+                    let purgeCount = reservations.length;
+                    if (onPurgeAllReservationsFirestore) {
+                      const res = await onPurgeAllReservationsFirestore();
+                      if (res && typeof res.count === 'number') {
+                        purgeCount = res.count;
+                      }
+                    } else if (onDeleteAllReservations) {
+                      await onDeleteAllReservations();
+                    }
+                    setShowPurgeFirestoreConfirmModal(false);
+                    setFirestoreSyncMsg({
+                      type: 'success',
+                      text: `✅ Tous les bons de réservation (${purgeCount} supprimés) ont été définitivement purgés de la base Firestore et de la plateforme !`,
+                    });
+                  } catch (err: any) {
+                    setFirestoreSyncMsg({
+                      type: 'error',
+                      text: `❌ Erreur lors de la suppression Firestore : ${err?.message || 'Erreur réseau'}`,
+                    });
+                  } finally {
+                    setIsPurgingFirestore(false);
+                  }
+                }}
+                className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs rounded-xl shadow-lg shadow-red-600/40 flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                <Trash2 className={`w-4 h-4 ${isPurgingFirestore ? 'animate-spin' : ''}`} />
+                <span>{isPurgingFirestore ? 'Suppression en cours...' : 'Confirmer la Purge Définitive Firestore'}</span>
+              </button>
             </div>
           </div>
         </div>

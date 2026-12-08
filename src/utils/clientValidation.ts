@@ -205,6 +205,13 @@ export function validateMatriculeFiscale(mf: string): { valid: boolean; error?: 
 }
 
 /**
+ * L'adresse email est désormais facultative sans vérification bloquante de syntaxe
+ */
+export function validateEmail(email: string): { valid: boolean; error?: string } {
+  return { valid: true };
+}
+
+/**
  * Valide l'ensemble des coordonnées obligatoires du client
  */
 export function validateFullClientInfo(client: Partial<ClientInfo>): {
@@ -271,6 +278,8 @@ export function validateFullClientInfo(client: Partial<ClientInfo>): {
     if (!addressCheck.valid) {
       errors.physiqueAdresse = addressCheck.error || 'Adresse obligatoire';
     }
+
+    // 7. Email optionnel (non obligatoire)
   } else if (client.type === 'societe') {
     const s = client.societe;
     if (!s) {
@@ -293,18 +302,25 @@ export function validateFullClientInfo(client: Partial<ClientInfo>): {
       errors.societeMatriculeFiscale = mfCheck.error || 'Matricule fiscale invalide';
     }
 
-    // 3. Téléphone
+    // 3. Registre de Commerce
+    if (!s.registreCommerce || !s.registreCommerce.trim()) {
+      errors.societeRegistreCommerce = 'Le registre de commerce est obligatoire';
+    }
+
+    // 4. Téléphone
     const phoneCheck = validatePhoneNumber(s.telephone || '');
     if (!phoneCheck.valid) {
       errors.societeTel = phoneCheck.error || 'Téléphone entreprise invalide';
     }
 
-    // 4. Ville / Gouvernorat
+    // 5. Email entreprise optionnel (non obligatoire)
+
+    // 6. Ville / Gouvernorat
     if (!s.ville || !s.ville.trim()) {
       errors.societeVille = 'Veuillez sélectionner le gouvernorat';
     }
 
-    // 5. Adresse siège social
+    // 7. Adresse siège social
     const addressCheck = validatePhysicalAddress(s.adresse || '');
     if (!addressCheck.valid) {
       errors.societeAdresse = addressCheck.error || 'Adresse du siège social obligatoire';

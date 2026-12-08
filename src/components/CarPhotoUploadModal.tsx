@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CarModel } from '../types';
 import { uploadCarImageFile, uploadMultipleCarImages } from '../utils/imageCompressor';
+import { ImageViewer } from './ImageViewer';
 import {
   Camera,
   Upload,
@@ -542,30 +543,26 @@ export const CarPhotoUploadModal: React.FC<CarPhotoUploadModalProps> = ({
         </div>
       </motion.div>
 
-      {/* Lightbox / Fullscreen Zoom Modal */}
-      <AnimatePresence>
-        {previewZoomImage && (
-          <div
-            onClick={() => setPreviewZoomImage(null)}
-            className="fixed inset-0 z-60 bg-black/95 flex items-center justify-center p-4 backdrop-blur cursor-zoom-out"
-          >
-            <div className="relative max-w-5xl max-h-[90vh] flex flex-col items-center">
-              <img
-                src={previewZoomImage}
-                alt="Agrandissement"
-                className="max-h-[85vh] max-w-full object-contain rounded-2xl shadow-2xl"
-              />
-              <button
-                type="button"
-                onClick={() => setPreviewZoomImage(null)}
-                className="absolute top-3 right-3 p-2 bg-slate-900/80 text-white rounded-full hover:bg-slate-800"
-              >
-                <X className="w-6 h-6" />
-              </button>
-            </div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* Lightbox / Fullscreen Zoom Modal with ImageViewer */}
+      {previewZoomImage && (
+        <ImageViewer
+          src={previewZoomImage}
+          title={`Galerie Photos — ${car.name}`}
+          images={allImages.map((img) => img.url)}
+          currentIndex={
+            allImages.findIndex((img) => img.url === previewZoomImage) >= 0
+              ? allImages.findIndex((img) => img.url === previewZoomImage)
+              : 0
+          }
+          onIndexChange={(newIdx) => {
+            if (allImages[newIdx]) {
+              setPreviewZoomImage(allImages[newIdx].url);
+            }
+          }}
+          onClose={() => setPreviewZoomImage(null)}
+          className="fixed inset-0 z-60"
+        />
+      )}
     </div>
   );
 };

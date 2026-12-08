@@ -156,9 +156,12 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         if (!isMounted) return;
         console.warn('Primary pdf.js loading failed, attempting ArrayBuffer fetch fallback...', err);
 
-        if (url.startsWith('http://') || url.startsWith('https://')) {
-          try {
-            const res = await fetch(url);
+        try {
+          const fetchUrl = url.startsWith('http://') || url.startsWith('https://') || url.startsWith('/')
+            ? url
+            : null;
+          if (fetchUrl) {
+            const res = await fetch(fetchUrl);
             const arrayBuffer = await res.arrayBuffer();
             const bytes = new Uint8Array(arrayBuffer);
             const fallbackTask = pdfjsLib.getDocument({ data: bytes });
@@ -169,13 +172,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
             setNumPages(doc.numPages);
             setLoading(false);
             return;
-          } catch (fetchErr) {
-            console.error('ArrayBuffer fetch fallback failed:', fetchErr);
           }
+        } catch (fetchErr) {
+          console.error('ArrayBuffer fetch fallback failed:', fetchErr);
         }
 
-        console.error('Final PDF load error:', err);
-        setError("Impossible d'afficher ce document via le moteur dynamique. Vous pouvez utiliser le mode Navigateur ou télécharger la fiche.");
+        console.warn('Canvas PDF engine unavailable, auto-switching to native browser engine...', err);
+        setViewEngine('native');
         setLoading(false);
       }
     };
@@ -459,6 +462,16 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
         {/* Right: Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <a
+            href={activeSourceForFrame}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="p-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer shadow text-[11px] px-3"
+            title="Ouvrir le document PDF dans un nouvel onglet"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Ouvrir</span>
+          </a>
           <a
             href={activeSourceForFrame}
             download={downloadFileName}

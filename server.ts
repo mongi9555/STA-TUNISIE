@@ -1,23 +1,17 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import compression from "compression";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
-import {
-  loadTursoConfig,
-  saveTursoConfig,
-  testTursoConnection,
-  syncAllToTurso,
-  pullAllFromTurso,
-  getTursoStorageMetrics,
-  vacuumTursoDatabase,
-  exploreTursoTable,
-  calculateNextWeeklySync,
-  calculateNextDailySync,
-} from "./src/server/tursoClient.ts";
 
 const app = express();
-const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+const PORT = 3000;
+
+// Enable HTTP response compression (gzip/deflate) to drastically reduce JSON and asset transfer size
+app.use(compression({
+  threshold: 1024, // compress anything above 1 KB
+}));
 
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
@@ -34,9 +28,9 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   next(err);
 });
 
-// Serve public directory and explicit /uploads directory for static uploads (/uploads/*)
-app.use("/uploads", express.static(path.join(process.cwd(), "public", "uploads")));
-app.use(express.static(path.join(process.cwd(), "public")));
+// Serve public directory and explicit /uploads directory with HTTP caching
+app.use("/uploads", express.static(path.join(process.cwd(), "public", "uploads"), { maxAge: "7d", etag: true }));
+app.use(express.static(path.join(process.cwd(), "public"), { maxAge: "1d", etag: true }));
 
 // Endpoint pour uploader des fichiers (images fiches techniques, photos véhicules, vidéos, PDF) et obtenir une URL permanente
 app.post("/api/upload", (req, res) => {
@@ -116,10 +110,8 @@ app.get("/api/sql/status", async (req, res) => {
   }
 });
 
-// --- CONFIGURATION DU STOCKAGE : SERVEUR LOCAL (data/db.json & clichés quotidiens) DÉSACTIVÉ ---
-// Le stockage local fichier (data/db.json) et la génération automatique de clichés quotidiens
-// sont désactivés à la demande de l'utilisateur au profit de Turso libSQL Cloud (mongi95) & Firestore.
-const LOCAL_DB_ENABLED = false;
+// --- CONFIGURATION DU STOCKAGE : SERVEUR LOCAL (data/db.json & clichés quotidiens) ACTIF ---
+const LOCAL_DB_ENABLED = true;
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_FILE_PATH = path.join(DATA_DIR, "db.json");
@@ -224,6 +216,7 @@ function createDefaultDbPayload() {
     reservations: [],
     trashReservations: [],
     deletedReservationIds: [],
+    deletedCommercialIds: [],
     commercials: [],
     siteSettings: null,
     accessories: [],
@@ -265,6 +258,9 @@ function getLatestDbPayload(): any {
   return inMemoryDbPayload;
 }
 
+// Pre-warm in-memory DB cache immediately on server boot for sub-millisecond responses
+getLatestDbPayload();
+
 let dbWriteQueue: Promise<any> = Promise.resolve();
 
 async function safeAtomicWriteDb(dbPayload: any): Promise<boolean> {
@@ -296,20 +292,8 @@ async function safeAtomicWriteDb(dbPayload: any): Promise<boolean> {
       try {
         performDailyBackup(false);
       } catch (_) {}
-    } else {
-      console.log(`[Chery DB] Serveur Local (data/db.json) désactivé. Données maintenues en mémoire vive et synchronisées vers Turso Cloud.`);
     }
-
-    // Synchronisation automatique en arrière-plan avec Turso si configuré
-    try {
-      const tursoCfg = loadTursoConfig();
-      if (tursoCfg.url && tursoCfg.authToken) {
-        syncAllToTurso(dbPayload, 'manual').catch((tursoErr) => {
-          console.warn('[Turso Auto-Sync Warning] Échec synchronisation immédiate Turso:', tursoErr?.message);
-        });
-      }
-    } catch (_) {}
-    console.log(`[Chery DB Safe] Données traitées (${dbPayload.reservations?.length || 0} réservations, ${dbPayload.cars?.length || 0} modèles) -> Turso libSQL Cloud.`);
+    console.log(`[Chery DB Safe] Données traitées (${dbPayload.reservations?.length || 0} réservations, ${dbPayload.cars?.length || 0} modèles).`);
     return true;
   });
   dbWriteQueue = current.catch((err) => {
@@ -341,6 +325,7 @@ app.post("/api/db/save", (req, res) => {
       reservations,
       trashReservations,
       deletedReservationIds,
+      deletedCommercialIds,
       commercials,
       siteSettings,
       accessories,
@@ -352,6 +337,15 @@ app.post("/api/db/save", (req, res) => {
       docTemplate,
       auditLogs,
     } = req.body || {};
+
+    const deletedCommSet = new Set<string>(
+      Array.isArray(deletedCommercialIds)
+        ? deletedCommercialIds
+        : (existingData.deletedCommercialIds || [])
+    );
+
+    let rawCommercials = Array.isArray(commercials) ? commercials : (existingData.commercials || []);
+    let cleanCommercials = rawCommercials.filter((u: any) => u && u.id && !deletedCommSet.has(u.id));
 
     // 1. Identifiants explicitement marqués comme supprimés / en corbeille
     const deletedIdSet = new Set<string>();
@@ -369,45 +363,63 @@ app.post("/api/db/save", (req, res) => {
     }
 
     // 2. Récupération résiliente et inconditionnelle de la base existante
-    let existingReservations: any[] = Array.isArray(existingData.reservations) ? existingData.reservations : [];
-    if (existingReservations.length === 0 && fs.existsSync("data/db_reservations_backup_safe.json")) {
+    const clearAllReservations = req.body?.clearAllReservations === true;
+    let existingReservations: any[] = clearAllReservations ? [] : (Array.isArray(existingData.reservations) ? existingData.reservations : []);
+    if (!clearAllReservations && existingReservations.length === 0 && fs.existsSync("data/db_reservations_backup_safe.json")) {
       try {
         const safeData = JSON.parse(fs.readFileSync("data/db_reservations_backup_safe.json", "utf-8"));
         if (Array.isArray(safeData) && safeData.length > 0) existingReservations = safeData;
       } catch (_) {}
     }
 
+    const purgedAt = existingData.allReservationsPurgedAt ? new Date(existingData.allReservationsPurgedAt).getTime() : 0;
+    const isObsoletePurged = (r: any) => {
+      if (!purgedAt) return false;
+      const resDate = new Date(r.createdAt || r.updatedAt || 0).getTime();
+      return resDate <= purgedAt;
+    };
+
     // Protection anti-perte : S'assurer que les réservations actives ne sont JAMAIS supprimées par erreur
     const mergedReservationsMap = new Map<string, any>();
-    existingReservations.forEach((r: any) => {
-      if (r && r.id) {
-        const key = String(r.id).trim().toUpperCase();
-        // Une réservation n'est supprimée QUE si elle figure explicitement dans la corbeille
-        if (!deletedIdSet.has(key)) {
-          mergedReservationsMap.set(key, r);
-        }
-      }
-    });
-
-    // 3. Si le client envoie des réservations actives, fusionner par identifiant sans écraser les autres
-    if (Array.isArray(reservations)) {
-      reservations.forEach((r: any) => {
-        if (r && r.id) {
+    if (!clearAllReservations) {
+      existingReservations.forEach((r: any) => {
+        if (r && r.id && !isObsoletePurged(r)) {
           const key = String(r.id).trim().toUpperCase();
+          // Une réservation n'est supprimée QUE si elle figure explicitement dans la corbeille
           if (!deletedIdSet.has(key)) {
-            const old = mergedReservationsMap.get(key);
-            mergedReservationsMap.set(key, { ...old, ...r });
+            mergedReservationsMap.set(key, r);
           }
         }
       });
     }
 
+    // 3. Si le client envoie des réservations actives, fusionner par identifiant sans écraser les autres
+    if (Array.isArray(reservations)) {
+      if (clearAllReservations && reservations.length === 0) {
+        mergedReservationsMap.clear();
+      } else {
+        reservations.forEach((r: any) => {
+          if (r && r.id && !isObsoletePurged(r)) {
+            const key = String(r.id).trim().toUpperCase();
+            if (!deletedIdSet.has(key)) {
+              const old = mergedReservationsMap.get(key);
+              mergedReservationsMap.set(key, { ...old, ...r });
+            }
+          }
+        });
+      }
+    }
+
     // 4. Mettre à jour la corbeille
-    let currentTrash: any[] = Array.isArray(trashReservations) ? trashReservations : (existingData.trashReservations || []);
-    currentTrash.forEach((t: any) => {
-      const id = t?.id || t?.reservation?.id;
-      if (id) deletedIdSet.add(String(id).trim().toUpperCase());
-    });
+    let currentTrash: any[] = clearAllReservations ? [] : (Array.isArray(trashReservations) ? trashReservations : (existingData.trashReservations || []));
+    if (!clearAllReservations) {
+      currentTrash.forEach((t: any) => {
+        const id = t?.id || t?.reservation?.id;
+        if (id) deletedIdSet.add(String(id).trim().toUpperCase());
+      });
+    } else {
+      deletedIdSet.clear();
+    }
 
     const cleanReservations = Array.from(mergedReservationsMap.values());
     cleanReservations.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -429,13 +441,16 @@ app.post("/api/db/save", (req, res) => {
       cleanCars = Array.from(carMap.values());
     }
 
+    const hasActiveReservations = cleanReservations.length > 0;
     const dbPayload = {
       savedAt: new Date().toISOString(),
+      allReservationsPurgedAt: clearAllReservations ? new Date().toISOString() : (hasActiveReservations ? undefined : (existingData.allReservationsPurgedAt || undefined)),
       cars: cleanCars,
       reservations: cleanReservations,
       trashReservations: currentTrash,
       deletedReservationIds: cleanDeletedIds,
-      commercials: Array.isArray(commercials) ? commercials : (existingData.commercials || []),
+      deletedCommercialIds: Array.from(deletedCommSet),
+      commercials: cleanCommercials,
       siteSettings: siteSettings !== undefined ? siteSettings : (existingData.siteSettings || null),
       accessories: Array.isArray(accessories) ? accessories : (existingData.accessories || []),
       quotes: Array.isArray(quotes) ? quotes : (existingData.quotes || []),
@@ -472,26 +487,13 @@ app.post("/api/db/save", (req, res) => {
         fs.writeFileSync("data/db_reservations_backup_safe.json", JSON.stringify(cleanReservations, null, 2), "utf-8");
       } catch (_) {}
       console.log(`[Chery DB] Base de données enregistrée en mode atomique dans : ${DB_FILE_PATH}`);
-    } else {
-      console.log(`[Chery DB] Serveur Local (data/db.json) désactivé. Données maintenues en mémoire vive et synchronisées vers Turso Cloud.`);
     }
-
-    // Synchronisation automatique en arrière-plan avec Turso si configuré
-    try {
-      const tursoCfg = loadTursoConfig();
-      if (tursoCfg.url && tursoCfg.authToken) {
-        syncAllToTurso(dbPayload, 'manual').catch((tursoErr) => {
-          console.warn('[Turso Auto-Sync Warning] Échec synchronisation Turso:', tursoErr?.message);
-        });
-      }
-    } catch (_) {}
 
     return res.json({
       success: true,
       savedAt: dbPayload.savedAt,
-      filePath: LOCAL_DB_ENABLED ? "data/db.json" : "Turso libSQL Cloud (Serveur Local désactivé)",
+      filePath: "data/db.json",
       localDbDisabled: !LOCAL_DB_ENABLED,
-      tursoSynced: true,
       counts: {
         cars: dbPayload.cars.length,
         reservations: dbPayload.reservations.length,
@@ -592,67 +594,71 @@ app.post("/api/reservations/save", (req, res) => {
 
     // Si un bon unique est soumis
     if (reservation && reservation.id && !deletedIds.has(String(reservation.id).trim().toUpperCase())) {
-      const p = reservation.client?.personnePhysique;
-      const s = reservation.client?.societe;
-      const rawNom = (p ? `${p.nom || ''} ${p.prenom || ''}` : (s?.raisonSociale || '')).toLowerCase().trim();
-      const norm = rawNom.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
-      const isForbidden = 
-        norm === 'chery client' ||
-        norm === 'client chery' ||
-        norm === 'client' ||
-        norm === 'chery' ||
-        norm === 'test' ||
-        norm.includes('chery client') ||
-        norm.includes('client chery') ||
-        (norm.includes('chery') && norm.includes('client'));
+      const isExisting = resMap.has(reservation.id);
 
-      if (isForbidden) {
-        return res.status(400).json({
-          success: false,
-          error: 'Création de bon bloquée : profil générique interdit (« Chery Client »). Renseignez l\'identité réelle et les coordonnées du client.'
-        });
-      }
+      if (!isExisting) {
+        const p = reservation.client?.personnePhysique;
+        const s = reservation.client?.societe;
+        const rawNom = (p ? `${p.nom || ''} ${p.prenom || ''}` : (s?.raisonSociale || '')).toLowerCase().trim();
+        const norm = rawNom.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+        const isForbidden = 
+          norm === 'chery client' ||
+          norm === 'client chery' ||
+          norm === 'client' ||
+          norm === 'chery' ||
+          norm === 'test' ||
+          norm.includes('chery client') ||
+          norm.includes('client chery') ||
+          (norm.includes('chery') && norm.includes('client'));
 
-      // Vérification approfondie des coordonnées pour les nouveaux bons
-      if (p) {
-        if (!p.nom || p.nom.trim().length < 2 || !p.prenom || p.prenom.trim().length < 2) {
+        if (isForbidden) {
           return res.status(400).json({
             success: false,
-            error: 'Création de bon bloquée : Le nom et prénom du client sont obligatoires (au moins 2 lettres).'
+            error: 'Création de bon bloquée : profil générique interdit (« Chery Client »). Renseignez l\'identité réelle et les coordonnées du client.'
           });
         }
-        const cinClean = (p.cin || '').trim();
-        if (!cinClean || !/^\d{8}$/.test(cinClean)) {
-          return res.status(400).json({
-            success: false,
-            error: 'Création de bon bloquée : Le N° CIN (8 chiffres obligatoires) doit être renseigné.'
-          });
-        }
-        const phoneClean = (p.telephone || '').replace(/\D/g, '');
-        if (!phoneClean || phoneClean.length !== 8) {
-          return res.status(400).json({
-            success: false,
-            error: 'Création de bon bloquée : Le numéro de téléphone direct (8 chiffres) est obligatoire.'
-          });
-        }
-        if (!p.adresse || p.adresse.trim().length < 5) {
-          return res.status(400).json({
-            success: false,
-            error: 'Création de bon bloquée : L\'adresse physique complète du client est obligatoire.'
-          });
-        }
-      } else if (s) {
-        if (!s.raisonSociale || s.raisonSociale.trim().length < 3) {
-          return res.status(400).json({
-            success: false,
-            error: 'Création de bon bloquée : La raison sociale de la société est obligatoire.'
-          });
-        }
-        if (!s.matriculeFiscale || s.matriculeFiscale.trim().length < 5) {
-          return res.status(400).json({
-            success: false,
-            error: 'Création de bon bloquée : La matricule fiscale de la société est obligatoire.'
-          });
+
+        // Vérification approfondie des coordonnées pour les nouveaux bons
+        if (p) {
+          if (!p.nom || p.nom.trim().length < 2 || !p.prenom || p.prenom.trim().length < 2) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : Le nom et prénom du client sont obligatoires (au moins 2 lettres).'
+            });
+          }
+          const cinClean = (p.cin || '').trim();
+          if (!cinClean || !/^\d{8}$/.test(cinClean)) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : Le N° CIN (8 chiffres obligatoires) doit être renseigné.'
+            });
+          }
+          const phoneClean = (p.telephone || '').replace(/\D/g, '');
+          if (!phoneClean || phoneClean.length !== 8) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : Le numéro de téléphone direct (8 chiffres) est obligatoire.'
+            });
+          }
+          if (!p.adresse || p.adresse.trim().length < 5) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : L\'adresse physique complète du client me doit être renseignée.'
+            });
+          }
+        } else if (s) {
+          if (!s.raisonSociale || s.raisonSociale.trim().length < 3) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : La raison sociale de la société est obligatoire.'
+            });
+          }
+          if (!s.matriculeFiscale || s.matriculeFiscale.trim().length < 5) {
+            return res.status(400).json({
+              success: false,
+              error: 'Création de bon bloquée : La matricule fiscale de la société est obligatoire.'
+            });
+          }
         }
       }
 
@@ -662,6 +668,9 @@ app.post("/api/reservations/save", (req, res) => {
     const mergedList = Array.from(resMap.values());
     currentDb.reservations = mergedList;
     currentDb.savedAt = new Date().toISOString();
+    if (mergedList.length > 0) {
+      delete currentDb.allReservationsPurgedAt;
+    }
     inMemoryDbPayload = currentDb;
 
     if (LOCAL_DB_ENABLED) {
@@ -673,12 +682,6 @@ app.post("/api/reservations/save", (req, res) => {
         fs.writeFileSync(path.join(DATA_DIR, "db_reservations_backup_safe.json"), JSON.stringify(mergedList, null, 2), "utf-8");
       } catch (_) {}
     }
-
-    try {
-      syncAllToTurso(currentDb, 'manual').catch((tursoErr) => {
-        console.warn("[Save Sync Turso Warning]", tursoErr?.message);
-      });
-    } catch (_) {}
 
     return res.json({
       success: true,
@@ -961,6 +964,92 @@ app.delete("/api/reservations/:id", (req, res) => {
   }
 });
 
+// 3f-bis. Supprimer TOUTES les réservations et vider la corbeille définitivement (Admin)
+app.post("/api/reservations/delete-all", (req, res) => {
+  try {
+    ensureDataDir();
+    let currentDb: any = {};
+    if (fs.existsSync(DB_FILE_PATH)) {
+      currentDb = safeParseJSON(fs.readFileSync(DB_FILE_PATH, "utf-8")) || {};
+    }
+
+    currentDb.reservations = [];
+    currentDb.trashReservations = [];
+    currentDb.deletedReservationIds = [];
+    currentDb.allReservationsPurgedAt = new Date().toISOString();
+    currentDb.savedAt = new Date().toISOString();
+    inMemoryDbPayload = currentDb;
+
+    // Purger les anciens fichiers de sauvegarde de réservations
+    try {
+      if (fs.existsSync(DAILY_BACKUP_DIR)) {
+        const files = fs.readdirSync(DAILY_BACKUP_DIR);
+        files.forEach((f) => {
+          try { fs.unlinkSync(path.join(DAILY_BACKUP_DIR, f)); } catch (_) {}
+        });
+      }
+    } catch (_) {}
+
+    const jsonString = JSON.stringify(currentDb, null, 2);
+    fs.writeFileSync(DB_TMP_PATH, jsonString, "utf-8");
+    fs.renameSync(DB_TMP_PATH, DB_FILE_PATH);
+    try { fs.writeFileSync(DB_BAK_PATH, jsonString, "utf-8"); } catch (_) {}
+    try { fs.writeFileSync("data/db_reservations_backup_safe.json", "[]", "utf-8"); } catch (_) {}
+    try { fs.writeFileSync(path.join(DATA_DIR, "db_backup.json"), jsonString, "utf-8"); } catch (_) {}
+
+    console.log("[Chery DB] Purgé avec succès : 0 réservations actives, 0 dans la corbeille, clichés supprimés.");
+    return res.json({
+      success: true,
+      message: "Toutes les réservations et la corbeille ont été définitivement purgées.",
+      activeCount: 0,
+      trashCount: 0,
+    });
+  } catch (error: any) {
+    console.error("Erreur /api/reservations/delete-all:", error);
+    return res.status(500).json({ success: false, error: "Échec de la suppression totale des réservations." });
+  }
+});
+
+// 3f-ter. Remise à zéro de tout le stock des voitures (0 unité partout)
+app.post("/api/stock/reset-zero", (req, res) => {
+  try {
+    ensureDataDir();
+    let currentDb: any = {};
+    if (fs.existsSync(DB_FILE_PATH)) {
+      currentDb = safeParseJSON(fs.readFileSync(DB_FILE_PATH, "utf-8")) || {};
+    }
+
+    const currentCars: any[] = Array.isArray(currentDb.cars) ? currentDb.cars : [];
+    const zeroCars = currentCars.map((car: any) => ({
+      ...car,
+      colors: (car.colors || []).map((col: any) => ({
+        ...col,
+        stock: 0,
+        reserved: 0,
+      })),
+    }));
+
+    currentDb.cars = zeroCars;
+    currentDb.savedAt = new Date().toISOString();
+    inMemoryDbPayload = currentDb;
+
+    const jsonString = JSON.stringify(currentDb, null, 2);
+    fs.writeFileSync(DB_TMP_PATH, jsonString, "utf-8");
+    fs.renameSync(DB_TMP_PATH, DB_FILE_PATH);
+    try { fs.writeFileSync(DB_BAK_PATH, jsonString, "utf-8"); } catch (_) {}
+
+    console.log("[Chery DB] Tout le stock des véhicules a été remis à zéro (0 unité partout).");
+    return res.json({
+      success: true,
+      message: "Tout le stock des véhicules a été mis à zéro.",
+      cars: zeroCars,
+    });
+  } catch (error: any) {
+    console.error("Erreur /api/stock/reset-zero:", error);
+    return res.status(500).json({ success: false, error: "Échec de mise à zéro du stock." });
+  }
+});
+
 // -------------------------------------------------------------
 // 3g. Super Admin Timesheet & Calendrier Notes (Jour / Semaine / Mois)
 // -------------------------------------------------------------
@@ -1046,6 +1135,15 @@ app.delete("/api/timesheet/notes/:id", (req, res) => {
 
 // 4. Fonction de reconstruction intégrale de tous les bons de réservation depuis les journaux d'audit
 function recoverAllMissingReservationsFromAuditLogs(currentDb: any) {
+  if (currentDb.allReservationsPurgedAt) {
+    return {
+      recoveredCount: 0,
+      enrichedCount: 0,
+      totalCount: (currentDb.reservations || []).length,
+      reservations: currentDb.reservations || [],
+      newlyRestored: []
+    };
+  }
   const existing: any[] = Array.isArray(currentDb.reservations) ? currentDb.reservations : [];
   const existingIds = new Set(existing.map((r: any) => r.id));
   const cars = currentDb.cars || [];
@@ -1306,12 +1404,19 @@ app.post("/api/reservations/recover", async (req, res) => {
   try {
     ensureDataDir();
     const currentDb = getLatestDbPayload();
+    const purgedAt = currentDb.allReservationsPurgedAt ? new Date(currentDb.allReservationsPurgedAt).getTime() : 0;
+    const isObsoletePurged = (r: any) => {
+      if (!purgedAt) return false;
+      const resDate = new Date(r.createdAt || r.updatedAt || 0).getTime();
+      return resDate <= purgedAt;
+    };
+
     const existing: any[] = Array.isArray(currentDb.reservations) ? currentDb.reservations : [];
     const resMap = new Map<string, any>();
 
     // 1. Réservations actuellement chargées en mémoire
     existing.forEach((r) => {
-      if (r && r.id) resMap.set(r.id, r);
+      if (r && r.id && !isObsoletePurged(r)) resMap.set(r.id, r);
     });
 
     // 2. Parcourir tous les fichiers de sauvegarde locale et clichés quotidiens
@@ -1334,7 +1439,7 @@ app.post("/api/reservations/recover", async (req, res) => {
           const parsed = safeParseJSON(fs.readFileSync(bPath, "utf-8"));
           const bList = Array.isArray(parsed) ? parsed : (parsed?.reservations || []);
           bList.forEach((r: any) => {
-            if (r && r.id) {
+            if (r && r.id && !isObsoletePurged(r)) {
               if (!resMap.has(r.id)) {
                 resMap.set(r.id, r);
               } else {
@@ -1350,32 +1455,11 @@ app.post("/api/reservations/recover", async (req, res) => {
       }
     }
 
-    // 3. Récupérer depuis Turso libSQL Cloud
-    try {
-      const tursoData = await pullAllFromTurso();
-      if (tursoData && Array.isArray(tursoData.reservations)) {
-        tursoData.reservations.forEach((r: any) => {
-          if (r && r.id) {
-            if (!resMap.has(r.id)) {
-              resMap.set(r.id, r);
-            } else {
-              const cur = resMap.get(r.id);
-              if (r.documents && r.documents.length > (cur.documents?.length || 0)) {
-                cur.documents = r.documents;
-              }
-            }
-          }
-        });
-      }
-    } catch (tursoErr: any) {
-      console.warn("[Recovery] Note Turso Cloud:", tursoErr?.message);
-    }
-
     // 4. Récupérer depuis Firestore Cloud Database
     try {
       const firestoreRes = await fetchAllReservationsFromFirestoreServer();
       firestoreRes.forEach((r: any) => {
-        if (r && r.id) {
+        if (r && r.id && !isObsoletePurged(r)) {
           if (!resMap.has(r.id)) {
             resMap.set(r.id, r);
           } else {
@@ -1394,7 +1478,7 @@ app.post("/api/reservations/recover", async (req, res) => {
     const auditRes = recoverAllMissingReservationsFromAuditLogs(currentDb);
     if (auditRes && Array.isArray(auditRes.reservations)) {
       auditRes.reservations.forEach((r: any) => {
-        if (r && r.id && !resMap.has(r.id)) {
+        if (r && r.id && !isObsoletePurged(r) && !resMap.has(r.id)) {
           resMap.set(r.id, r);
         }
       });
@@ -1432,13 +1516,6 @@ app.post("/api/reservations/recover", async (req, res) => {
         fs.writeFileSync(path.join(DATA_DIR, "db_reservations_backup_safe.json"), JSON.stringify(mergedReservations, null, 2), "utf-8");
       } catch (_) {}
     }
-
-    // Synchronisation automatique immédiate vers Turso libSQL Cloud
-    try {
-      syncAllToTurso(currentDb, 'manual').catch((tursoErr) => {
-        console.warn("[Recovery Sync Turso Warning]", tursoErr?.message);
-      });
-    } catch (_) {}
 
     const recoveredCount = mergedReservations.length - existing.length;
     console.log(`[Chery DB Recovery] Synchronisation Multi-Sources terminée : Total = ${mergedReservations.length} réservations (+${Math.max(0, recoveredCount)} récupérées).`);
@@ -1838,279 +1915,6 @@ app.delete("/api/notes/:id", (req, res) => {
   }
 });
 
-// ==========================================
-// TURSO DATABASE REST API (/api/turso/*)
-// Org: mongi95 (https://app.turso.tech/mongi95)
-// ==========================================
-
-// 1. GET /api/turso/config - Obtenir la configuration Turso
-app.get("/api/turso/config", (req, res) => {
-  try {
-    const config = loadTursoConfig();
-    return res.json({
-      organization: config.organization || "mongi95",
-      databaseName: config.databaseName || "chery-sta",
-      url: config.url || "libsql://chery-sta-mongi95.turso.io",
-      hasAuthToken: Boolean(config.authToken && config.authToken.trim()),
-      tokenPreview: config.authToken ? `${config.authToken.substring(0, 8)}...` : "",
-      status: config.status || "disconnected",
-      syncFrequency: config.syncFrequency || "daily",
-      dailySyncEnabled: config.dailySyncEnabled ?? true,
-      dailySyncHour: config.dailySyncHour ?? 0,
-      dailySyncMinute: config.dailySyncMinute ?? 0,
-      lastDailySyncAt: config.lastDailySyncAt || config.lastSyncAt,
-      nextDailySyncAt: config.nextDailySyncAt,
-      weeklySyncEnabled: config.weeklySyncEnabled ?? true,
-      lastSyncAt: config.lastSyncAt,
-      lastError: config.lastError,
-      tursoDashboardUrl: `https://app.turso.tech/${config.organization || "mongi95"}`,
-    });
-  } catch (error: any) {
-    console.error("Erreur GET /api/turso/config:", error);
-    return res.status(500).json({ error: "Erreur lors de la lecture de la configuration Turso." });
-  }
-});
-
-// 2. POST /api/turso/config - Sauvegarder la configuration Turso
-app.post("/api/turso/config", (req, res) => {
-  try {
-    const { url, authToken, organization, databaseName, syncFrequency, dailySyncEnabled, dailySyncHour, dailySyncMinute } = req.body || {};
-    const updated = saveTursoConfig({
-      ...(url !== undefined ? { url: url.trim() } : {}),
-      ...(authToken !== undefined ? { authToken: authToken.trim() } : {}),
-      ...(organization !== undefined ? { organization: organization.trim() } : {}),
-      ...(databaseName !== undefined ? { databaseName: databaseName.trim() } : {}),
-      ...(syncFrequency !== undefined ? { syncFrequency } : {}),
-      ...(dailySyncEnabled !== undefined ? { dailySyncEnabled: Boolean(dailySyncEnabled) } : {}),
-      ...(dailySyncHour !== undefined ? { dailySyncHour: Number(dailySyncHour) } : {}),
-      ...(dailySyncMinute !== undefined ? { dailySyncMinute: Number(dailySyncMinute) } : {}),
-    });
-
-    return res.json({
-      success: true,
-      message: "Configuration Turso enregistrée avec succès.",
-      config: {
-        organization: updated.organization,
-        databaseName: updated.databaseName,
-        url: updated.url,
-        hasAuthToken: Boolean(updated.authToken && updated.authToken.trim()),
-        status: updated.status,
-        syncFrequency: updated.syncFrequency,
-        dailySyncEnabled: updated.dailySyncEnabled,
-        dailySyncHour: updated.dailySyncHour,
-        dailySyncMinute: updated.dailySyncMinute,
-        nextDailySyncAt: updated.nextDailySyncAt,
-      },
-    });
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/config:", error);
-    return res.status(500).json({ error: "Erreur lors de la sauvegarde de la configuration Turso." });
-  }
-});
-
-// 3. POST /api/turso/test - Tester la connectivité avec Turso
-app.post("/api/turso/test", async (req, res) => {
-  try {
-    const { url, authToken } = req.body || {};
-    const result = await testTursoConnection(url || authToken ? { url, authToken } : undefined);
-    return res.json(result);
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/test:", error);
-    return res.status(500).json({ success: false, message: error?.message || "Erreur de test Turso." });
-  }
-});
-
-// 4. POST /api/turso/sync - Synchroniser toutes les tables vers Turso
-app.post("/api/turso/sync", async (req, res) => {
-  try {
-    ensureDataDir();
-    let currentDb: any = {};
-    if (fs.existsSync(DB_FILE_PATH)) {
-      currentDb = safeParseJSON(fs.readFileSync(DB_FILE_PATH, "utf-8")) || {};
-    }
-
-    const result = await syncAllToTurso(currentDb);
-    return res.json(result);
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/sync:", error);
-    return res.status(500).json({
-      success: false,
-      message: error?.message || "Erreur lors de la synchronisation vers Turso.",
-    });
-  }
-});
-
-// 5. POST /api/turso/pull - Récupérer les données depuis Turso
-app.post("/api/turso/pull", async (req, res) => {
-  try {
-    const data = await pullAllFromTurso();
-    return res.json({
-      success: true,
-      message: `${data.totalReservations} réservations récupérées depuis Turso.`,
-      data,
-    });
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/pull:", error);
-    return res.status(500).json({
-      success: false,
-      message: error?.message || "Erreur lors de la récupération depuis Turso.",
-    });
-  }
-});
-
-// 6. GET /api/turso/metrics - Contrôle de l'espace de stockage et métriques détaillées Turso
-app.get("/api/turso/metrics", async (req, res) => {
-  try {
-    const metrics = await getTursoStorageMetrics();
-    return res.json(metrics);
-  } catch (error: any) {
-    console.error("Erreur GET /api/turso/metrics:", error);
-    return res.status(500).json({ error: error?.message || "Erreur lors de la lecture des métriques de stockage Turso." });
-  }
-});
-
-// 7. POST /api/turso/vacuum - Optimisation et défragmentation de l'espace (VACUUM)
-app.post("/api/turso/vacuum", async (req, res) => {
-  try {
-    const result = await vacuumTursoDatabase();
-    return res.json(result);
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/vacuum:", error);
-    return res.status(500).json({ success: false, message: error?.message || "Erreur lors de l'optimisation VACUUM." });
-  }
-});
-
-// 8. GET /api/turso/explore/:table - Explorer les lignes d'une table en direct sur Turso
-app.get("/api/turso/explore/:table", async (req, res) => {
-  try {
-    const { table } = req.params;
-    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 20, 1), 100);
-    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
-    const search = typeof req.query.search === 'string' ? req.query.search : '';
-
-    const result = await exploreTursoTable(table, limit, offset, search);
-    return res.json({
-      success: true,
-      table,
-      limit,
-      offset,
-      ...result,
-    });
-  } catch (error: any) {
-    console.error(`Erreur GET /api/turso/explore/${req.params.table}:`, error);
-    return res.status(500).json({ error: error?.message || "Erreur lors de l'exploration de la table Turso." });
-  }
-});
-
-// 9. POST /api/turso/schedule - Configurer la synchronisation automatique (quotidienne ou hebdomadaire) vers Turso
-app.post("/api/turso/schedule", (req, res) => {
-  try {
-    const { enabled, frequency, day, hour, minute } = req.body || {};
-    const current = loadTursoConfig();
-    const newFrequency = frequency === 'weekly' ? 'weekly' : 'daily';
-    const newHour = hour !== undefined ? Number(hour) : (newFrequency === 'daily' ? (current.dailySyncHour ?? 0) : (current.weeklySyncHour ?? 2));
-    const newMinute = minute !== undefined ? Number(minute) : (newFrequency === 'daily' ? (current.dailySyncMinute ?? 0) : (current.weeklySyncMinute ?? 0));
-    const newEnabled = enabled !== undefined ? Boolean(enabled) : true;
-    const newDay = day !== undefined ? Number(day) : (current.weeklySyncDay ?? 0);
-
-    const nextDailySync = calculateNextDailySync(newHour, newMinute);
-    const nextWeeklySync = calculateNextWeeklySync(newDay, newHour, newMinute);
-
-    const updated = saveTursoConfig({
-      syncFrequency: newFrequency,
-      dailySyncEnabled: newFrequency === 'daily' ? newEnabled : (current.dailySyncEnabled ?? true),
-      dailySyncHour: newHour,
-      dailySyncMinute: newMinute,
-      nextDailySyncAt: nextDailySync,
-      weeklySyncEnabled: newFrequency === 'weekly' ? newEnabled : (current.weeklySyncEnabled ?? true),
-      weeklySyncDay: newDay,
-      weeklySyncHour: newHour,
-      weeklySyncMinute: newMinute,
-      nextWeeklySyncAt: nextWeeklySync,
-    });
-
-    const timeLabel = `${String(newHour).padStart(2, '0')}:${String(newMinute).padStart(2, '0')}`;
-    const dayLabels = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-    const dayLabel = dayLabels[newDay] || 'Dimanche';
-
-    const msg = newFrequency === 'daily'
-      ? (newEnabled ? `Synchronisation quotidienne automatique activée : chaque jour à ${timeLabel}.` : "Synchronisation quotidienne désactivée.")
-      : (newEnabled ? `Synchronisation hebdomadaire programmée : chaque ${dayLabel} à ${timeLabel}.` : "Synchronisation hebdomadaire désactivée.");
-
-    console.log(`[Turso Scheduler] Configuration mise à jour : fréquence=${newFrequency}, actif=${newEnabled}, heure=${timeLabel}`);
-
-    return res.json({
-      success: true,
-      message: msg,
-      config: {
-        syncFrequency: updated.syncFrequency,
-        dailySyncEnabled: updated.dailySyncEnabled,
-        dailySyncHour: updated.dailySyncHour,
-        dailySyncMinute: updated.dailySyncMinute,
-        nextDailySyncAt: updated.nextDailySyncAt,
-        weeklySyncEnabled: updated.weeklySyncEnabled,
-        weeklySyncDay: updated.weeklySyncDay,
-        nextWeeklySyncAt: updated.nextWeeklySyncAt,
-        timeLabel,
-        dayLabel,
-      },
-    });
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/schedule:", error);
-    return res.status(500).json({ error: error?.message || "Erreur lors de la programmation de la synchronisation Turso." });
-  }
-});
-
-// 9b. POST /api/turso/sync-daily - Déclencher immédiatement une synchronisation journalière vers Turso
-app.post("/api/turso/sync-daily", async (req, res) => {
-  try {
-    ensureDataDir();
-    let currentDb: any = {};
-    if (fs.existsSync(DB_FILE_PATH)) {
-      currentDb = safeParseJSON(fs.readFileSync(DB_FILE_PATH, "utf-8")) || {};
-    }
-
-    const result = await syncAllToTurso(currentDb, 'daily_auto');
-    return res.json({
-      ...result,
-      syncType: 'daily_auto',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error: any) {
-    console.error("Erreur POST /api/turso/sync-daily:", error);
-    return res.status(500).json({
-      success: false,
-      message: error?.message || "Erreur lors de la synchronisation quotidienne vers Turso.",
-    });
-  }
-});
-
-// 10. GET /api/turso/history - Historique des sauvegardes et exports
-app.get("/api/turso/history", (req, res) => {
-  try {
-    const config = loadTursoConfig();
-    return res.json({
-      history: config.syncHistory || [],
-      lastWeeklySyncAt: config.lastWeeklySyncAt,
-      nextWeeklySyncAt: config.nextWeeklySyncAt,
-      weeklySyncEnabled: config.weeklySyncEnabled,
-    });
-  } catch (error: any) {
-    console.error("Erreur GET /api/turso/history:", error);
-    return res.status(500).json({ error: "Erreur lors de la lecture de l'historique." });
-  }
-});
-
-// 11. POST /api/turso/history/clear - Réinitialiser l'historique
-app.post("/api/turso/history/clear", (req, res) => {
-  try {
-    saveTursoConfig({ syncHistory: [] });
-    return res.json({ success: true, message: "Historique réinitialisé." });
-  } catch (error: any) {
-    return res.status(500).json({ error: "Erreur lors de la réinitialisation de l'historique." });
-  }
-});
-
 // Global Express Error Handling Middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (res.headersSent) {
@@ -2159,59 +1963,6 @@ async function startServer() {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Serveur Chery Tunisie démarré sur http://localhost:${PORT}`);
 
-    // Démarrage initial : synchronisation Turso libSQL Cloud (Serveur Local data/db.json désactivé)
-    setTimeout(async () => {
-      try {
-        console.log(`[Chery DB] Serveur Local (data/db.json & clichés quotidiens) désactivé. Turso libSQL Cloud actif.`);
-        const config = loadTursoConfig();
-        if (config.url && config.authToken && config.dailySyncEnabled) {
-          const todayStr = new Date().toISOString().slice(0, 10);
-          const lastSyncDateStr = (config.lastDailySyncAt || config.lastSyncAt || '').slice(0, 10);
-          if (todayStr !== lastSyncDateStr) {
-            console.log(`[Turso Startup] 🚀 Exécution de la synchronisation automatique quotidienne vers Turso (mongi95)...`);
-            const currentDb = getLatestDbPayload();
-            const res = await syncAllToTurso(currentDb, 'daily_auto');
-            console.log(`[Turso Startup] ✅ Synchronisation quotidienne avec Turso réussie :`, res.message);
-          }
-        }
-      } catch (startupSyncErr: any) {
-        console.warn(`[Turso Startup Warning]`, startupSyncErr?.message);
-      }
-    }, 5000);
-
-    // Planificateur automatique chaque minute : synchronisation automatique chaque jour avec Turso
-    setInterval(async () => {
-      try {
-        const config = loadTursoConfig();
-        if (!config.url || !config.authToken) return;
-
-        const now = new Date();
-
-        // 1. Synchronisation Quotidienne Automatique (Chaque Jour)
-        if (config.dailySyncEnabled) {
-          const nextDaily = config.nextDailySyncAt ? new Date(config.nextDailySyncAt) : null;
-          if (nextDaily && now.getTime() >= nextDaily.getTime()) {
-            console.log(`[Turso Scheduler] 🔄 Exécution de la synchronisation automatique quotidienne vers Turso Database (mongi95)...`);
-            const currentDb = getLatestDbPayload();
-            const result = await syncAllToTurso(currentDb, 'daily_auto');
-            console.log(`[Turso Scheduler] ✅ Synchronisation quotidienne avec Turso réussie :`, result.message);
-          }
-        }
-
-        // 2. Synchronisation Hebdomadaire Automatique (si activée)
-        if (config.weeklySyncEnabled && config.syncFrequency === 'weekly') {
-          const nextWeekly = config.nextWeeklySyncAt ? new Date(config.nextWeeklySyncAt) : null;
-          if (nextWeekly && now.getTime() >= nextWeekly.getTime()) {
-            console.log(`[Turso Scheduler] 🔄 Exécution de la synchronisation hebdomadaire vers Turso Database...`);
-            const currentDb = getLatestDbPayload();
-            const result = await syncAllToTurso(currentDb, 'weekly_auto');
-            console.log(`[Turso Scheduler] ✅ Synchronisation hebdomadaire réussie :`, result.message);
-          }
-        }
-      } catch (cronErr) {
-        console.error("[Turso Scheduler Error]", cronErr);
-      }
-    }, 60 * 1000); // Contrôle chaque minute
   });
 }
 

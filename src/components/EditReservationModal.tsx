@@ -2,11 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { Reservation, TUNISIA_GOVERNORATES, ClientType, Car, CarColor, UploadedDocument, CommercialUser } from '../types';
 import { calculateDeliveryDate, canUserEditEta, getRequiredDepositForCar } from '../data/cheryData';
 import { compressImageDataUrl } from '../utils/imageCompressor';
+import { PdfViewer } from './PdfViewer';
+import { ImageViewer } from './ImageViewer';
 import {
   validateFullClientInfo,
   isForbiddenClientName,
   isReservationIncompleteOrDummy,
 } from '../utils/clientValidation';
+import { DocumentUploadPopups } from './DocumentUploadPopups';
+import {
+  DocumentPopupState,
+  formatFileSize,
+  uploadDocumentWithProgress,
+} from '../utils/documentUpload';
 import {
   X,
   User,
@@ -59,6 +67,7 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
   const isValidated = reservation.status === 'Confirmée' || reservation.status === 'Livrée';
   const isLocked = isValidated && !canEditValidated;
   const canEditEta = canUserEditEta(currentCommercial);
+  const isAdmin = currentCommercial?.role === 'admin' || currentCommercial?.role === 'super_admin';
 
   // Form State - Client
   const [clientType, setClientType] = useState<ClientType>(reservation.client.type);
@@ -100,6 +109,7 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
     reservation.client.type === 'societe' ? 'registre_commerce' : 'cin_recto'
   );
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [uploadPopupState, setUploadPopupState] = useState<DocumentPopupState | null>(null);
   const [previewDoc, setPreviewDoc] = useState<UploadedDocument | null>(null);
 
   // Financials & Payment & Dates
@@ -149,6 +159,7 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
           calculateDeliveryDate(reservation.etaDate || reservation.createdAt?.slice(0, 10) || '', 30)
       );
       setNotes(reservation.notes || '');
+      setUploadPopupState(null);
     }
   }, [reservation]);
 
@@ -184,61 +195,77 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
     }
   };
 
-  // Upload and compression handler for files
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload handler avec popups de progression et de confirmation
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
-    setIsUploading(true);
 
     const fileList = Array.from(files);
-    let processed = 0;
-
-    fileList.forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        try {
-          const rawDataUrl = reader.result as string;
-          const compressedDataUrl = file.type.startsWith('image/')
-            ? await compressImageDataUrl(rawDataUrl, 1200, 1200, 0.8)
-            : rawDataUrl;
-
-          let finalUrl = compressedDataUrl;
-          try {
-            const res = await fetch('/api/upload', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ fileName: file.name, fileData: compressedDataUrl }),
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.url) finalUrl = data.url;
-            }
-          } catch (_) {}
-
-          const sizeFormatted = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-
-          const newDoc: UploadedDocument = {
-            id: 'doc-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
-            name: file.name,
-            category: docCategory,
-            fileType: file.type,
-            dataUrl: finalUrl,
-            sizeFormatted: sizeFormatted,
-            uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          };
-
-          setDocuments((prev) => [...prev, newDoc]);
-        } finally {
-          processed++;
-          if (processed >= fileList.length) {
-            setIsUploading(false);
-          }
-        }
-      };
-      reader.readAsDataURL(file);
-    });
-
     e.target.value = '';
+    setIsUploading(true);
+
+    let workingDocs = [...documents];
+    const newlyUploaded: UploadedDocument[] = [];
+    const activeCategory = docCategory;
+
+    try {
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i];
+        setUploadPopupState({
+          phase: 'uploading',
+          currentIndex: i + 1,
+          totalCount: fileList.length,
+          currentFileName: file.name,
+          currentCategory: activeCategory,
+          currentFileSize: formatFileSize(file.size),
+          progress: 5,
+          stage: 'reading',
+          uploadedDocs: [...newlyUploaded],
+          clientType,
+          allDocuments: workingDocs,
+          contextLabel: `Modification — Dossier ${reservation.id}`,
+        });
+
+        try {
+          const newDoc = await uploadDocumentWithProgress(file, activeCategory, (pct, stage) => {
+            setUploadPopupState((prev) =>
+              prev && prev.phase === 'uploading'
+                ? { ...prev, progress: pct, stage }
+                : prev
+            );
+          });
+
+          workingDocs = [...workingDocs, newDoc];
+          newlyUploaded.push(newDoc);
+          setDocuments(workingDocs);
+
+          await new Promise((resolve) => setTimeout(resolve, 180));
+        } catch (_) {
+          // Continuer même si un fichier échoue
+        }
+      }
+
+      if (newlyUploaded.length > 0) {
+        setUploadPopupState({
+          phase: 'completed',
+          currentIndex: fileList.length,
+          totalCount: fileList.length,
+          currentFileName: newlyUploaded[newlyUploaded.length - 1].name,
+          currentCategory: activeCategory,
+          currentFileSize: newlyUploaded[newlyUploaded.length - 1].sizeFormatted,
+          progress: 100,
+          stage: 'finalizing',
+          uploadedDocs: newlyUploaded,
+          clientType,
+          allDocuments: workingDocs,
+          contextLabel: `Modification — Dossier ${reservation.id}`,
+        });
+      } else {
+        setUploadPopupState(null);
+      }
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   const removeDocument = (id: string) => {
@@ -283,9 +310,15 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
       return;
     }
 
+    // Protection : les commerciaux n'ont pas l'accès de confirmer le bon de réservation
+    let safeStatus = status;
+    if (!isAdmin && (status === 'Confirmée' || status === 'Livrée') && reservation.status !== status) {
+      safeStatus = reservation.status;
+    }
+
     const updatedReservation: Reservation = {
       ...reservation,
-      status,
+      status: safeStatus,
       paymentMethod,
       colorChosen,
       interiorColorChosen,
@@ -533,24 +566,7 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
           </div>
 
           {/* Client Details Section */}
-          {(() => {
-            const incompleteCheck = isReservationIncompleteOrDummy(reservation);
-            if (!incompleteCheck.isIncomplete) return null;
-            return (
-              <div className="p-3 bg-amber-950/40 border border-amber-700/80 rounded-xl text-xs text-amber-200 flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-bold text-amber-300">
-                    ⚠️ Bon de réservation à régulariser : Coordonnées client incomplètes ou profil « Chery Client »
-                  </p>
-                  <p className="text-[11px] text-slate-300">
-                    Motifs détectés : <strong>{incompleteCheck.reasons.join(' • ')}</strong>.
-                    Veuillez renseigner toutes les coordonnées réelles ci-dessous avant d'enregistrer.
-                  </p>
-                </div>
-              </div>
-            );
-          })()}
+
 
           {clientType === 'personne_physique' ? (
             <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-3">
@@ -596,10 +612,9 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                   <input
                     type="text"
                     required
-                    maxLength={8}
                     disabled={isLocked}
                     value={cin}
-                    onChange={(e) => setCin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    onChange={(e) => setCin(e.target.value)}
                     className={`w-full bg-slate-900 border rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60 ${
                       errors.physiqueCin ? 'border-red-500' : 'border-slate-800'
                     }`}
@@ -613,11 +628,10 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                     <input
                       type="tel"
                       required
-                      maxLength={8}
                       disabled={isLocked}
                       placeholder="ex: 22100200"
                       value={telPhysique}
-                      onChange={(e) => setTelPhysique(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      onChange={(e) => setTelPhysique(e.target.value)}
                       className={`w-full bg-slate-900 border rounded-xl pl-13 pr-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60 ${
                         errors.physiqueTel ? 'border-red-500' : 'border-slate-800'
                       }`}
@@ -641,9 +655,12 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">Email</label>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Email <span className="text-[10px] text-slate-400 font-normal">(Facultatif)</span>
+                  </label>
                   <input
                     type="email"
+                    placeholder="client@gmail.com (optionnel)"
                     disabled={isLocked}
                     value={emailPhysique}
                     onChange={(e) => setEmailPhysique(e.target.value)}
@@ -715,11 +732,10 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                     <input
                       type="tel"
                       required
-                      maxLength={8}
                       disabled={isLocked}
                       placeholder="ex: 71800900"
                       value={telSociete}
-                      onChange={(e) => setTelSociete(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                      onChange={(e) => setTelSociete(e.target.value)}
                       className={`w-full bg-slate-900 border rounded-xl pl-13 pr-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60 ${
                         errors.societeTel ? 'border-red-500' : 'border-slate-800'
                       }`}
@@ -1154,7 +1170,15 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">Statut Réservation :</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-300 font-medium">Statut Réservation :</label>
+                  {!isAdmin && (
+                    <span className="text-[10px] text-amber-400 font-bold bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-500/30 flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      <span>Admin requis pour confirmer</span>
+                    </span>
+                  )}
+                </div>
                 <select
                   disabled={isLocked}
                   value={status}
@@ -1162,10 +1186,24 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-medium focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60"
                 >
                   <option value="En attente">En attente</option>
-                  <option value="Confirmée">Confirmée</option>
-                  <option value="Livrée">Livrée</option>
+                  {isAdmin ? (
+                    <>
+                      <option value="Confirmée">Confirmée</option>
+                      <option value="Livrée">Livrée</option>
+                    </>
+                  ) : (
+                    <>
+                      {reservation.status === 'Confirmée' && <option value="Confirmée">Confirmée (Verrouillé)</option>}
+                      {reservation.status === 'Livrée' && <option value="Livrée">Livrée (Verrouillé)</option>}
+                    </>
+                  )}
                   <option value="Annulée">Annulée</option>
                 </select>
+                {!isAdmin && (
+                  <p className="text-[10px] text-amber-400/90 mt-1">
+                    🔒 Les commerciaux ne peuvent pas confirmer le bon de réservation. Seuls les administrateurs valident et confirment après contrôle du dossier et des pièces jointes.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1237,10 +1275,10 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
               <div className="p-3.5 bg-red-950/80 border border-red-500 rounded-xl space-y-1.5 animate-in fade-in">
                 <div className="flex items-center gap-2 text-red-300 font-bold text-xs">
                   <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                  <span>Modification bloquée : Coordonnées obligatoires à régulariser</span>
+                  <span>Modification bloquée : Veuillez corriger les informations manquantes</span>
                 </div>
                 <p className="text-[11px] text-red-200">
-                  Impossible d'enregistrer avec des coordonnées incomplètes ou un profil « Chery Client » :
+                  Veuillez renseigner toutes les informations obligatoires ci-dessous :
                 </p>
                 <ul className="text-[11px] text-red-300 list-disc list-inside space-y-0.5 font-medium pl-1">
                   {Object.values(errors).map((err, i) => (
@@ -1274,9 +1312,9 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
 
       {/* Lightbox / Preview Document Modal */}
       {previewDoc && (
-        <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
-            <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-60 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-4xl w-full h-[85vh] max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
+            <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <FileText className="w-5 h-5 text-red-500 shrink-0" />
                 <div className="min-w-0">
@@ -1293,11 +1331,10 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
                 <a
                   href={previewDoc.dataUrl}
                   download={previewDoc.name}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Télécharger le fichier"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Télécharger</span>
                 </a>
                 <button
@@ -1310,18 +1347,31 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
               </div>
             </div>
 
-            <div className="p-4 overflow-y-auto flex-1 flex items-center justify-center bg-slate-950/70 min-h-[300px]">
-              {previewDoc.fileType?.startsWith('image/') || previewDoc.dataUrl?.startsWith('data:image/') ? (
-                <img
+            <div className="flex-1 overflow-hidden min-h-0 bg-slate-950 flex flex-col">
+              {previewDoc.fileType?.startsWith('image/') ||
+              previewDoc.dataUrl?.startsWith('data:image/') ||
+              /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(previewDoc.name) ? (
+                <ImageViewer
                   src={previewDoc.dataUrl}
-                  alt={previewDoc.name}
-                  className="max-h-[70vh] w-auto max-w-full object-contain rounded-lg shadow-lg border border-slate-800"
+                  title={previewDoc.name}
+                  downloadFileName={previewDoc.name}
+                  isEmbedded={true}
+                  className="w-full h-full flex-1"
+                />
+              ) : previewDoc.fileType?.includes('pdf') ||
+                previewDoc.dataUrl?.startsWith('data:application/pdf') ||
+                previewDoc.name?.toLowerCase().endsWith('.pdf') ? (
+                <PdfViewer
+                  url={previewDoc.dataUrl}
+                  downloadFileName={previewDoc.name}
+                  title={previewDoc.name}
+                  className="w-full h-full flex-1 min-h-0"
                 />
               ) : (
-                <div className="text-center p-8">
-                  <FileText className="w-16 h-16 text-red-500 mx-auto mb-3" />
-                  <p className="text-sm font-semibold text-white mb-2">{previewDoc.name}</p>
-                  <p className="text-xs text-slate-400 mb-4">
+                <div className="text-center p-8 my-auto space-y-3">
+                  <FileText className="w-16 h-16 text-red-500 mx-auto" />
+                  <p className="text-sm font-semibold text-white">{previewDoc.name}</p>
+                  <p className="text-xs text-slate-400">
                     Ce document ({previewDoc.fileType || 'PDF/Fichier'}) peut être téléchargé ou ouvert directement.
                   </p>
                   <a
@@ -1339,6 +1389,11 @@ export const EditReservationModal: React.FC<EditReservationModalProps> = ({
           </div>
         </div>
       )}
+
+      <DocumentUploadPopups
+        state={uploadPopupState}
+        onClose={() => setUploadPopupState(null)}
+      />
     </div>
   );
 };

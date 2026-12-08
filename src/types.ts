@@ -13,6 +13,7 @@ export type AuditActionType =
   | 'reservation_create'
   | 'reservation_confirm'
   | 'reservation_delete'
+  | 'database_clear'
   | 'database_import';
 
 export interface AuditLogEntry {
@@ -50,7 +51,7 @@ export interface StockRequest {
   adminNote?: string;
 }
 
-export type UserRole = 'super_admin' | 'admin' | 'commercial';
+export type UserRole = 'super_admin' | 'admin' | 'commercial' | 'direction_ventes';
 export type ThemeMode =
   | 'light'
   | 'nordic_clean'
@@ -137,6 +138,16 @@ export interface CommercialUser {
   title?: string;
   quotaPerModel?: number; // Quota max de réservations par modèle par session commerciale (défaut 5)
   permissions?: UserPermissions;
+  canCreateReservation?: boolean;
+  canCancelReservation?: boolean;
+  canEditValidatedReservations?: boolean;
+  canEditPrices?: boolean;
+  canManageStock?: boolean;
+  canAccessAdminPanel?: boolean;
+  canPrintVouchers?: boolean;
+  canExportReports?: boolean;
+  allowedAgencies?: string[]; // Liste des agences consultables en lecture seule (Direction des Ventes)
+  allowedSalespersons?: string[]; // Liste des conseillers/agences consultables en lecture seule
 }
 
 export interface CarColor {
@@ -180,6 +191,7 @@ export interface CarModel {
   galleryImages?: string[];
   safetyFeatures?: string[];
   interiorOptions?: string[];
+  isHidden?: boolean; // Masquer la voiture du catalogue / réservation (notamment en rupture de stock)
 }
 
 export type Car = CarModel;
@@ -439,7 +451,7 @@ export interface AdministrativeDocument {
   title: string;
   category: AdminDocCategory;
   categoryLabel: string;
-  fileFormat: 'pdf' | 'docx' | 'doc';
+  fileFormat: 'pdf' | 'docx' | 'doc' | 'jpg' | 'png' | 'image';
   fileName: string;
   fileUrl: string; // Base64 or URL
   fileSizeFormatted: string;
